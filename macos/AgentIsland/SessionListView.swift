@@ -26,7 +26,7 @@ struct SessionListView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 listHeader
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                if room >= ListLine.shortRowHeight + 32 {
+                if room >= ListLine.titleHeight + ListLine.rowHeight + 32 {
                     PagedRows(model: model, lines: lines(), room: room, now: ctx.date) { line in
                         render(line, now: ctx.date, viewport: room)
                     }
@@ -549,26 +549,48 @@ private struct PagedRows<Row: View>: View {
             guard let selection, let line = lines.firstIndex(where: { $0.entryID == selection }) else { return }
             turn(to: pager.page(containing: line), from: page)
         }
-        .onChange(of: page, initial: true) { _, page in
-            anchor = lines[pager.pages[page]].first { !$0.isTitle }?.id
-        }
         .onChange(of: pager.count) { _, count in if model.listPage >= count { model.listPage = max(0, count - 1) } }
-        .onChange(of: lines.map(\.id)) { old, new in
+        // A new route starts at its first page with nothing to follow.
+        .onChange(of: model.listRoute) { anchor = nil }
+        .onChange(of: model.searchQuery) {
             // Typing can keep a selection that now sits on another page; keep it in view.
-            if model.listRoute == .search, let selection = model.searchSelection,
-               let line = lines.firstIndex(where: { $0.entryID == selection }) {
-                turn(to: pager.page(containing: line), from: page)
-                return
-            }
-            // Opening subagents or a project shows the page where its children start.
-            let before = Set(old)
-            if let child = new.indices.first(where: { !before.contains(new[$0]) && lines[$0].isChild }), child > 0 {
-                turn(to: pager.page(containing: child - 1), from: page)
-                return
-            }
-            // Anything else (a card closing, a session finishing) reflows the pages: keep the row you were reading.
-            if let anchor, let line = new.firstIndex(of: anchor) { turn(to: pager.page(containing: line), from: page) }
+            guard model.listRoute == .search, let selection = model.searchSelection,
+                  let line = lines.firstIndex(where: { $0.entryID == selection }) else { return }
+            turn(to: pager.page(containing: line), from: page)
         }
+        // Opening subagents or a project shows the page where its parent and children start.
+        .onChange(of: model.openGroups) { old, new in
+            guard let key = new.subtracting(old).first,
+                  let line = lines.firstIndex(where: { if case .entry(let e, _, _, _, _) = $0 { return e.session == key }; return false })
+            else { return }
+            follow(line, from: page, pager: pager)
+        }
+        .onChange(of: model.expandedProject) { _, id in
+            guard let id, let line = lines.firstIndex(where: { $0.id == "project:\(id)" }) else { return }
+            follow(line, from: page, pager: pager)
+        }
+        // Anything else (a card closing, a session finishing) reflows the pages: keep the row you were reading.
+        .onChange(of: lines.map(\.id)) { _, new in
+            guard let anchor, let line = new.firstIndex(of: anchor) else { return }
+            turn(to: pager.page(containing: line), from: page)
+        }
+    }
+
+    /// Turns to a line's page and keeps following that line through reflows.
+    private func follow(_ line: Int, from page: Int, pager: Pager) {
+        anchor = lines[line].id
+        turn(to: pager.page(containing: line), from: page)
+    }
+
+    /// A page the reader chose: follow its first row, and in search move the selection onto it so Return opens what's shown.
+    private func userTurn(to target: Int, from page: Int) {
+        let pager = Pager(heights: lines.map(\.height), capacity: room, controlHeight: Self.controlHeight,
+                          keepsWithNext: ListLine.keepsWithNext(lines))
+        guard pager.pages.indices.contains(target) else { return }
+        let shown = lines[pager.pages[target]]
+        anchor = shown.first { !$0.isTitle }?.id
+        if model.listRoute == .search, let first = shown.lazy.compactMap(\.entryID).first { model.searchSelection = first }
+        turn(to: target, from: page)
     }
 
     private func turn(to target: Int, from page: Int) {
@@ -579,7 +601,7 @@ private struct PagedRows<Row: View>: View {
 
     private func control(page: Int, count: Int) -> some View {
         HStack(spacing: 4) {
-            pageButton("chevron.left", label: "Previous page", enabled: page > 0) { turn(to: page - 1, from: page) }
+            pageButton("chevron.left", label: "Previous page", enabled: page > 0) { userTurn(to: page - 1, from: page) }
             Spacer(minLength: 0)
             Text("\(page + 1) of \(count)")
                 .font(.system(size: 11).monospacedDigit())
@@ -587,7 +609,7 @@ private struct PagedRows<Row: View>: View {
                 .contentTransition(.numericText(value: Double(page)))
                 .accessibilityLabel("Page \(page + 1) of \(count)")
             Spacer(minLength: 0)
-            pageButton("chevron.right", label: "Next page", enabled: page < count - 1) { turn(to: page + 1, from: page) }
+            pageButton("chevron.right", label: "Next page", enabled: page < count - 1) { userTurn(to: page + 1, from: page) }
         }
         .padding(.horizontal, 6)
         .frame(height: Self.controlHeight)
