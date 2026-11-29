@@ -16,7 +16,8 @@ struct SessionListView: View {
             // Panel padding is 4 top + 10 bottom. The card keeps its natural height (it bounds its own previews);
             // the rows get the rest, a page at a time, and always room for at least one row.
             let available = max(0, model.listHeightLimit - 14 - headerHeight - footerHeight)
-            let room = max(ListLine.rowHeight + 32, available - cardHeight)
+            // A card that leaves less than one row hides the rows until it closes; the header still counts them.
+            let room = available - cardHeight
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
                     CardArea(model: model)
@@ -25,8 +26,10 @@ struct SessionListView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 listHeader
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                PagedRows(model: model, lines: lines(), room: room, now: ctx.date) { line in
-                    render(line, now: ctx.date, viewport: room)
+                if room >= ListLine.shortRowHeight + 32 {
+                    PagedRows(model: model, lines: lines(), room: room, now: ctx.date) { line in
+                        render(line, now: ctx.date, viewport: room)
+                    }
                 }
                 model.usageFooter(now: ctx.date)
                     .padding(.top, 6)
@@ -316,6 +319,7 @@ private struct SessionRow: View {
                         .frame(minWidth: 26, alignment: .trailing)
                         .fixedSize()
         }
+        .frame(height: ListLine.titleLineHeight)
     }
 
     @ViewBuilder private var detailLine: some View {
@@ -327,6 +331,7 @@ private struct SessionRow: View {
                         .truncationMode(.tail)
                         .contentTransition(.opacity)
                         .animation(Motion.feedback(reduceMotion: reduceMotion), value: detail)
+                        .frame(height: ListLine.detailLineHeight)
         }
     }
 
@@ -338,6 +343,7 @@ private struct SessionRow: View {
                     PRButton(model: model, session: session)
                     if !session.subagents.isEmpty { subagentToggle }
         }
+        .frame(height: ListLine.folderLineHeight)
         .font(.system(size: 11))
         .foregroundStyle(muted)
     }
@@ -442,8 +448,13 @@ private struct SubagentRow: View {
 /// One fixed-height line of the session list. Heights are exact so pages fit without measuring.
 enum ListLine: Identifiable {
     static let titleHeight: CGFloat = 26
-    static let rowHeight: CGFloat = 70
-    static let shortRowHeight: CGFloat = 54
+    // A row's lines are pinned to these heights (the title line holds the 22pt rename button, the folder line
+    // a 20pt toggle or delete button), so a row is exactly 9 + lines + 3 between each + 9.
+    static let titleLineHeight: CGFloat = 22
+    static let detailLineHeight: CGFloat = 16
+    static let folderLineHeight: CGFloat = 20
+    static let rowHeight: CGFloat = 9 + titleLineHeight + 3 + detailLineHeight + 3 + folderLineHeight + 9
+    static let shortRowHeight: CGFloat = 9 + titleLineHeight + 3 + folderLineHeight + 9
     static let subagentHeight: CGFloat = 24
     static let browseHeight: CGFloat = 28
     static let projectHeight: CGFloat = 30
@@ -483,6 +494,22 @@ enum ListLine: Identifiable {
         if case .title = self { return true }
         return false
     }
+
+    /// A subagent under its session, or a session under its open project.
+    var isChild: Bool {
+        switch self {
+        case .subagent: return true
+        case .entry(_, _, _, _, let indented): return indented
+        default: return false
+        }
+    }
+
+    /// A title, or a parent whose children follow, never ends a page: it moves to the page its first child starts.
+    static func keepsWithNext(_ lines: [ListLine]) -> [Bool] {
+        lines.indices.map { i in
+            lines[i].isTitle || (!lines[i].isChild && i + 1 < lines.count && lines[i + 1].isChild)
+        }
+    }
 }
 
 /// The rows that fit, and a page control when they don't all fit. Never a scroll view.
@@ -494,17 +521,19 @@ private struct PagedRows<Row: View>: View {
     @ViewBuilder let render: (ListLine) -> Row
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var forward = true
+    /// The first row of the page last shown, so a reflow can turn to wherever it moved.
+    @State private var anchor: String?
 
     private static var controlHeight: CGFloat { 32 }
 
     var body: some View {
         let pager = Pager(heights: lines.map(\.height), capacity: room, controlHeight: Self.controlHeight,
-                          keepsWithNext: lines.map(\.isTitle))
+                          keepsWithNext: ListLine.keepsWithNext(lines))
         let page = min(model.listPage, pager.count - 1)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(lines[pager.pages[page]]) { line in
-                    render(line).frame(height: line.height, alignment: .center).clipped()
+                    render(line).frame(height: line.height, alignment: .top).clipped()
                 }
             }
             .id(page)
@@ -520,7 +549,26 @@ private struct PagedRows<Row: View>: View {
             guard let selection, let line = lines.firstIndex(where: { $0.entryID == selection }) else { return }
             turn(to: pager.page(containing: line), from: page)
         }
+        .onChange(of: page, initial: true) { _, page in
+            anchor = lines[pager.pages[page]].first { !$0.isTitle }?.id
+        }
         .onChange(of: pager.count) { _, count in if model.listPage >= count { model.listPage = max(0, count - 1) } }
+        .onChange(of: lines.map(\.id)) { old, new in
+            // Typing can keep a selection that now sits on another page; keep it in view.
+            if model.listRoute == .search, let selection = model.searchSelection,
+               let line = lines.firstIndex(where: { $0.entryID == selection }) {
+                turn(to: pager.page(containing: line), from: page)
+                return
+            }
+            // Opening subagents or a project shows the page where its children start.
+            let before = Set(old)
+            if let child = new.indices.first(where: { !before.contains(new[$0]) && lines[$0].isChild }), child > 0 {
+                turn(to: pager.page(containing: child - 1), from: page)
+                return
+            }
+            // Anything else (a card closing, a session finishing) reflows the pages: keep the row you were reading.
+            if let anchor, let line = new.firstIndex(of: anchor) { turn(to: pager.page(containing: line), from: page) }
+        }
     }
 
     private func turn(to target: Int, from page: Int) {

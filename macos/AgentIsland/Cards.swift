@@ -203,23 +203,36 @@ private struct CardView: View {
 
     // MARK: Approval
 
+    /// Expanded, a command shows this many lines: enough for nearly every command, and still inside the panel.
+    static let fullLines = 18
+
+    /// More source lines than shown, or more text than that many wrapped lines hold at the card's width.
+    static func overflows(_ text: String, lines: Int) -> Bool {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count > lines || text.count > lines * 60
+    }
+
     private var approval: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(item.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(ink)
             if let note = item.note, !note.isEmpty {
-                Text(note).font(.system(size: 12)).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+                Text(note).font(.system(size: 12)).foregroundStyle(secondary).lineLimit(4).fixedSize(horizontal: false, vertical: true)
             }
             if !item.detail.isEmpty {
                 Text(item.detail)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(ink)
-                    .lineLimit(showFull ? 40 : 3)
+                    .lineLimit(showFull ? Self.fullLines : 3)
                     .truncationMode(.tail)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .background(RoundedRectangle(cornerRadius: Radius.control).fill(Color.white.opacity(Lift.inset)))
                     .onTapGesture { showFull.toggle() }
+                // The panel never scrolls, so a very long command is cut; say so rather than hide it silently.
+                if showFull && Self.overflows(item.detail, lines: Self.fullLines) {
+                    Text("Shortened here. The full command is in the agent's terminal.")
+                        .font(.system(size: 11)).foregroundStyle(muted)
+                }
             }
             if let d = item.diff {
                 Button { withAnimation(Motion.detail(reduceMotion: reduceMotion)) { showDiff.toggle() } } label: {
@@ -317,7 +330,7 @@ private struct CardView: View {
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(ink)
                 .fixedSize(horizontal: false, vertical: true)
             if let note = item.note, !note.isEmpty {
-                Text(note).font(.system(size: 12)).foregroundStyle(secondary).fixedSize(horizontal: false, vertical: true)
+                Text(note).font(.system(size: 12)).foregroundStyle(secondary).lineLimit(4).fixedSize(horizontal: false, vertical: true)
             }
             if !item.detail.isEmpty {
                 Text(item.detail).font(.system(size: 12, design: .monospaced)).foregroundStyle(secondary).lineLimit(2)
