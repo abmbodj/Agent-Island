@@ -144,22 +144,97 @@ struct ModelOption: Decodable, Equatable, Identifiable {
     var latest = true
     /// Claude: Ultracode can take effect with this model (the CLI's own `ultracodeAvailable`).
     var ultracode = false
+    /// What the CLI says the model is for; nil or empty when it says nothing.
+    var description: String?
 }
 
 struct AgentOptions: Decodable, Equatable {
     var models: [ModelOption]
+    /// The modes the installed CLI accepts and an island chat can run, in the CLI's order. Empty when
+    /// its help didn't list them (or before the first fetch): the island's own list stands in.
+    var modes: [String]?
+    /// The installed CLI's version, as of the last fetch.
+    var version: String?
     var error: String?
     var loading: Bool
+    /// Seconds since the core last read these lists; nil before the first successful read.
+    var checked: Int?
+    /// When the lists were read, worked out from `checked` as the reply lands, so an open picker's
+    /// "checked … ago" keeps counting.
+    var checkedAt: Date?
+
+    private enum CodingKeys: String, CodingKey { case models, modes, version, error, loading, checked }
+}
+
+struct ModeInfo: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let icon: String
+    /// One line on what the mode lets the agent do.
+    let detail: String
 }
 
 enum TurnLabels {
-    /// The modes the island offers, with their glyphs; Claude's list starts with Default (empty id).
-    static func modes(_ agent: String) -> [(id: String, name: String, icon: String)] {
-        agent == "codex"
-            ? [("read-only", "Read-only", "eye"), ("workspace-write", "Workspace write", "folder"),
-               ("danger-full-access", "Full access", "exclamationmark.triangle")]
-            : [("", "Default", "gearshape"), ("plan", "Plan", "list.bullet.clipboard"), ("acceptEdits", "Accept edits", "pencil"),
-               ("auto", "Auto", "wand.and.stars"), ("bypassPermissions", "Bypass", "exclamationmark.triangle")]
+    // ponytail: names mirror Settings::caption in chat.rs; keep both in step.
+    private static let known: [String: ModeInfo] = Dictionary(uniqueKeysWithValues: [
+        ModeInfo(id: "plan", name: "Plan", icon: "list.bullet.clipboard", detail: "Writes a plan to review; changes nothing"),
+        ModeInfo(id: "acceptEdits", name: "Accept edits", icon: "pencil", detail: "Edits files without asking"),
+        ModeInfo(id: "auto", name: "Auto", icon: "wand.and.stars", detail: "Runs what a safety check approves"),
+        ModeInfo(id: "bypassPermissions", name: "Bypass permissions", icon: "exclamationmark.triangle", detail: "Runs every tool without asking"),
+        ModeInfo(id: "read-only", name: "Read-only", icon: "eye", detail: "Reads files; changes nothing"),
+        ModeInfo(id: "workspace-write", name: "Workspace write", icon: "folder", detail: "Edits inside the working folder"),
+        ModeInfo(id: "danger-full-access", name: "Full access", icon: "exclamationmark.triangle", detail: "No sandbox: any file, any network"),
+    ].map { ($0.id, $0) })
+
+    /// What the island offers when the CLI's help didn't list its modes.
+    private static let fallback = [
+        "claude": ["plan", "acceptEdits", "auto", "bypassPermissions"],
+        "codex": ["read-only", "workspace-write", "danger-full-access"],
+    ]
+
+    /// Claude's "no flag": whatever the user's own Claude Code settings choose.
+    static let claudeDefault = ModeInfo(id: "", name: "Default", icon: "gearshape", detail: "Your Claude Code setting")
+
+    /// A mode by id. One the island hasn't met yet (a CLI release added it) still gets a readable name:
+    /// "dontAsk" reads "Dont ask", "full-auto" "Full auto", "autoQA" "Auto QA".
+    static func mode(_ id: String) -> ModeInfo {
+        if id.isEmpty { return claudeDefault }
+        if let m = known[id] { return m }
+        var words = ""
+        var previous: Character?
+        for c in id {
+            if c == "-" || c == "_" {
+                words += " "
+            } else if c.isUppercase, previous?.isLowercase == true {
+                words += " " + String(c)
+            } else {
+                words.append(c)
+            }
+            previous = c
+        }
+        // A lone capital starting a word reads lowercase ("Dont ask"); an acronym keeps its capitals.
+        words = words.split(separator: " ").map { w in
+            w.count > 1 && w.dropFirst().allSatisfy(\.isLowercase) ? w.lowercased() : String(w)
+        }.joined(separator: " ")
+        let name = words.prefix(1).uppercased() + words.dropFirst()
+        return ModeInfo(id: id, name: name, icon: "circle.dashed", detail: "New in this version")
+    }
+
+    /// The modes to offer, in the installed CLI's order; Claude's list starts with Default.
+    static func modes(_ agent: String, live: [String]?) -> [ModeInfo] {
+        let ids = (live?.isEmpty == false ? live : nil) ?? fallback[agent == "codex" ? "codex" : "claude"] ?? []
+        return (agent == "codex" ? [] : [claudeDefault]) + ids.map(mode)
+    }
+
+    /// "checked just now", "checked 4 min ago": how fresh the lists are.
+    static func checked(_ at: Date?, now: Date) -> String? {
+        guard let at else { return nil }
+        let s = max(0, Int(now.timeIntervalSince(at)))
+        switch s {
+        case ..<60: return "checked just now"
+        case ..<3600: return "checked \(s / 60) min ago"
+        default: return "checked \(s / 3600) h ago"
+        }
     }
 
     // ponytail: mirrors Settings::caption in chat.rs; keep both in step.
@@ -193,6 +268,8 @@ extension TurnSettings {
         if let e = s.effort, !levels.contains(e) {
             s.effort = levels.last { TurnLabels.rank($0) < TurnLabels.rank(e) }
         }
+        // A mode the installed CLI no longer offers goes back to the default.
+        if let mode = s.mode, let live = options.modes, !live.isEmpty, !live.contains(mode) { s.mode = nil }
         if agent == "claude" {
             if s.mode == "auto", let m, !m.auto { s.mode = nil }
             if s.fast, !(m?.fast ?? false) { s.fast = false }
@@ -221,6 +298,13 @@ extension TurnSettings {
         assert(TurnSettings(fast: true).fitted(to: opts, agent: "codex").fast == false, "fast never reaches Codex")
         assert(TurnSettings(model: "opus", ultracode: true).fitted(to: opts, agent: "claude").isUltracode, "Ultracode stays where available")
         assert(!TurnSettings(model: "old", ultracode: true).fitted(to: opts, agent: "claude").isUltracode, "and drops where it isn't")
+        var live = opts
+        live.modes = ["plan", "acceptEdits"]
+        assert(TurnSettings(mode: "bypassPermissions").fitted(to: live, agent: "claude").mode == nil, "a mode the CLI dropped resets")
+        assert(TurnSettings(mode: "plan").fitted(to: live, agent: "claude").mode == "plan", "a listed mode stays")
+        assert(TurnLabels.mode("dontAsk").name == "Dont ask" && TurnLabels.mode("full-auto").name == "Full auto", "unknown modes read")
+        assert(TurnLabels.mode("autoQA").name == "Auto QA", "acronyms keep their capitals")
+        assert(TurnLabels.modes("claude", live: nil).first?.id == "", "Claude starts with Default")
     }
     #endif
 }
@@ -361,10 +445,14 @@ extension PanelModel {
 
     /// Pull the model menus; the core refetches in the background when asked and an hour has passed.
     /// The model menus come from the core off the main thread, so opening a chat or the composer never waits on them.
-    func loadOptions(refresh: Bool) {
+    func loadOptions(refresh: Bool, force: Bool = false) {
         // One serial queue, so replies land in the order they were asked for.
         Self.optionsQueue.async { [weak self] in
-            let o = try? CoreBridge.shared.call(["op": "chatOptions", "refresh": refresh], as: [String: AgentOptions].self)
+            var o = try? CoreBridge.shared.call(["op": "chatOptions", "refresh": refresh, "force": force], as: [String: AgentOptions].self)
+            for (agent, opts) in o ?? [:] {
+                // Whole seconds, so a reply that changed nothing compares equal and doesn't redraw.
+                o?[agent]?.checkedAt = opts.checked.map { Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - Double($0)).rounded()) }
+            }
             DispatchQueue.main.async {
                 guard let self, let o else { return }
                 if o != self.options { self.options = o }

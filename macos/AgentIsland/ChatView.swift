@@ -132,71 +132,147 @@ struct Composer: View {
         if mode == .new { model.startChat() } else { model.sendChat() }
     }
 
+    private var controls: TurnControls {
+        TurnControls(agent: chipAgent, options: model.options[chipAgent], settings: model.settings(reply: mode == .reply),
+                     set: { model.setSettings($0, reply: mode == .reply) })
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.s) {
             if let e = model.composeError {
                 Label(e, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11))
+                    .font(TextStyle.meta)
                     .foregroundStyle(secondary)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, Space.l)
                     .accessibilityLabel("Error: \(e)")
             }
-            if !model.images.isEmpty { attachments }
-            HStack(alignment: .bottom, spacing: 8) {
-                Button { model.chooseImages() } label: {
-                    Image(systemName: "paperclip")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 2)
-                .padding(.leading, -6)
-                .accessibilityLabel("Attach images")
-                .help("Attach images, or paste or drop them")
-                ComposerField(
-                    text: $model.draft,
-                    placeholder: mode == .new ? "Start a new session…" : (running ? "Draft your next message…" : "Reply…"),
-                    focusTick: focusTick,
-                    onSend: { if !running { submit() } },
-                    onFocus: {
-                        if mode == .new { model.composing = true } // typing here: don't let the screen change underneath
-                        model.onSummon()
-                    },
-                    onPasteImages: { model.attach($0) }
-                )
-                .frame(maxWidth: .infinity)
-                Button {
-                    if running { model.stopChat() } else { submit() }
-                } label: {
-                    Image(systemName: running ? "stop.fill" : "arrow.up")
-                        .contentTransition(.symbolEffect(.replace))
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(running || !blank ? Color.black : muted)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(running || !blank ? ink : Color.white.opacity(Lift.raised)))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!running && blank)
-                .padding(.bottom, 2)
-                .animation(Motion.feedback(reduceMotion: reduceMotion), value: running)
-                .animation(Motion.feedback(reduceMotion: reduceMotion), value: blank)
-                .accessibilityLabel(running ? "Stop" : (mode == .new ? "Start session" : "Send message"))
-                .help(running ? "Stop this turn" : "Send (Return)")
+            VStack(spacing: 0) {
+                if mode == .new { context }
+                card
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 6)
-            .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: Radius.field).fill(Color.white.opacity(Lift.block)))
-            .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls); return !urls.isEmpty }
-            options
         }
         .onAppear {
             model.loadOptions(refresh: true)
             if model.summoned { focusTick += 1 }
         }
+        .onDisappear { model.picker = nil }
+        .onChange(of: chipAgent) { model.picker = nil }
+    }
+
+    /// The message card: an open picker's tray, attachments, the field, then the toolbar, all on one surface.
+    private var card: some View {
+        let controls = controls
+        return VStack(alignment: .leading, spacing: 0) {
+            if let p = model.picker {
+                PickerTray(model: model, picker: p, controls: controls)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
+                Hairline().padding(.horizontal, Space.l)
+            }
+            if !model.images.isEmpty { attachments.padding(.top, Space.m).padding(.horizontal, Space.s) }
+            ComposerField(
+                text: $model.draft,
+                placeholder: mode == .new ? "Describe a task for \(Fmt.agentName(chipAgent))…" : (running ? "Draft your next message…" : "Reply…"),
+                focusTick: focusTick,
+                onSend: { if !running { model.picker = nil; submit() } },
+                onFocus: {
+                    if mode == .new { model.composing = true } // typing here: don't let the screen change underneath
+                    model.onSummon()
+                },
+                onPasteImages: { model.attach($0) }
+            )
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Space.gutter)
+            .padding(.top, Space.xs)
+            toolbar(controls)
+        }
+        .background(RoundedRectangle(cornerRadius: Radius.field).fill(Color(white: Lift.block)))
+        .animation(Motion.detail(reduceMotion: reduceMotion), value: model.picker)
+        .staticDetailWhenReduced()
+        .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls); return !urls.isEmpty }
+    }
+
+    private func toggle(_ p: ComposerPicker) {
+        if model.picker != p { model.loadOptions(refresh: true) } // opening checks for a newer CLI or list
+        model.picker = model.picker == p ? nil : p
+    }
+
+    private func toolbar(_ c: TurnControls) -> some View {
+        HStack(spacing: Space.xs) {
+            Button { model.chooseImages() } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(secondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(IslandButtonStyle(radius: Radius.control))
+            .accessibilityLabel("Attach images")
+            .help("Attach images, or paste or drop them")
+            Button { toggle(.mode) } label: {
+                PickerChip(icon: c.mode.icon, text: c.mode.name, open: model.picker == .mode)
+            }
+            .buttonStyle(IslandButtonStyle(radius: Radius.control))
+            .fixedSize()
+            .help(c.mode.detail)
+            .accessibilityLabel("Mode: \(c.mode.name)")
+            .accessibilityHint("Shows the modes \(Fmt.agentName(c.agent)) offers")
+            Spacer(minLength: Space.s)
+            Button { toggle(.model) } label: {
+                PickerChip(icon: c.settings.isUltracode ? "sparkles" : (c.settings.fast ? "bolt.fill" : nil),
+                           text: c.modelName, detail: c.effortName, open: model.picker == .model, ultracode: c.settings.isUltracode)
+            }
+            .buttonStyle(IslandButtonStyle(radius: Radius.control))
+            .help("Model and effort")
+            .accessibilityLabel("Model: \(c.modelName)" + (c.effortName.map { ", effort \($0)" } ?? "")
+                + (c.settings.fast ? ", fast mode" : "") + (c.settings.isUltracode ? ", Ultracode" : ""))
+            Button {
+                model.picker = nil
+                if running { model.stopChat() } else { submit() }
+            } label: {
+                Image(systemName: running ? "stop.fill" : "arrow.up")
+                    .contentTransition(.symbolEffect(.replace))
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(running || !blank ? Color.black : muted)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(running || !blank ? ink : Color.white.opacity(Lift.raised)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!running && blank)
+            .animation(Motion.feedback(reduceMotion: reduceMotion), value: running)
+            .animation(Motion.feedback(reduceMotion: reduceMotion), value: blank)
+            .accessibilityLabel(running ? "Stop" : (mode == .new ? "Start session" : "Send message"))
+            .help(running ? "Stop this turn" : "Send (Return)")
+        }
+        .padding(.horizontal, Space.s)
+        .padding(.bottom, Space.s)
+    }
+
+    /// Who runs the task and where: a quieter tab tucked behind the card's top edge.
+    private var context: some View {
+        HStack(spacing: Space.s) {
+            ViewThatFits(in: .horizontal) {
+                agentToggle(.both)
+                agentToggle(.selected)
+                agentToggle(.none)
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            Button { model.chooseComposerDir() } label: {
+                PickerChip(icon: "folder", text: model.composerDirName, chevron: false)
+            }
+            .buttonStyle(IslandButtonStyle(radius: Radius.control))
+            .fixedSize()
+            .help(model.composerDir)
+            .accessibilityLabel("Working folder: \(model.composerDirName)")
+            .accessibilityHint("Choose another folder")
+        }
+        .padding(.horizontal, Space.xs)
+        .padding(.top, Space.hair)
+        .padding(.bottom, Space.hair + Radius.field)
+        .background(UnevenRoundedRectangle(topLeadingRadius: Radius.card, topTrailingRadius: Radius.card).fill(Color(white: Lift.inset)))
+        .padding(.horizontal, Space.l)
+        .padding(.bottom, -Radius.field)
     }
 
     private var attachments: some View {
@@ -239,7 +315,7 @@ struct Composer: View {
                     HStack(spacing: 5) {
                         AgentMark(agent: a, size: 11)
                         if labels == .both || (labels == .selected && on) {
-                            Text(a == "codex" ? "Codex" : "Claude").font(.system(size: 11, weight: .medium))
+                            Text(a == "codex" ? "Codex" : "Claude").font(TextStyle.labelMedium)
                         }
                     }
                     .foregroundStyle(on ? ink : secondary)
@@ -253,161 +329,6 @@ struct Composer: View {
                 .accessibilityLabel(Fmt.agentName(a))
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
-        }
-    }
-
-    private var options: some View {
-        HStack(spacing: 6) {
-            if mode == .new {
-                // A tight row (long mode, long model) compacts the toggle first, so the folder name stays readable.
-                ViewThatFits(in: .horizontal) {
-                    agentToggle(.both)
-                    agentToggle(.selected)
-                    agentToggle(.none)
-                }
-                .layoutPriority(1) // offered the leftover width before the spacer
-            }
-            Spacer(minLength: 0)
-            TurnChips(
-                agent: chipAgent,
-                options: model.options[chipAgent],
-                settings: model.settings(reply: mode == .reply),
-                set: { model.setSettings($0, reply: mode == .reply) }
-            )
-            if mode == .new {
-                Button { model.chooseComposerDir() } label: {
-                    Chip(icon: "folder", text: model.composerDirName, menu: false)
-                }
-                .buttonStyle(IslandButtonStyle(radius: Radius.chip))
-                .fixedSize()
-                .help(model.composerDir)
-                .accessibilityLabel("Working folder: \(model.composerDirName)")
-                .accessibilityHint("Choose another folder")
-            }
-        }
-        .padding(.horizontal, 2)
-    }
-}
-
-private let ultracodeViolet = Color(nsColor: Theme.ultracode)
-
-/// One composer-row chip: secondary ink at rest, a faint lift on hover (DESIGN.md: 6-8% white lifts).
-/// Ultracode stays identifiable through its violet tint and sparkle icon without decorative breathing.
-private struct Chip: View {
-    var icon: String?
-    let text: String
-    var menu = true
-    var ultracode = false
-    @State private var hover = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if let icon { Image(systemName: icon).font(.system(size: 10)).frame(width: 11) }
-            Text(text).font(.system(size: 11, weight: ultracode ? .medium : .regular)).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: menu ? 180 : 120, alignment: .leading) // only very long names truncate
-            if menu { Image(systemName: "chevron.up.chevron.down").font(.system(size: 7, weight: .semibold)).foregroundStyle(ultracode ? ultracodeViolet.opacity(0.7) : muted) }
-        }
-        .foregroundStyle(ultracode ? ultracodeViolet : (hover ? ink : secondary))
-        .padding(.horizontal, 6)
-        .frame(height: 22)
-        .background(RoundedRectangle(cornerRadius: Radius.chip).fill(Color.white.opacity(hover ? Lift.block : 0)))
-        .background(RoundedRectangle(cornerRadius: Radius.chip).fill(ultracodeViolet.opacity(ultracode ? 0.16 : 0)))
-        .overlay(RoundedRectangle(cornerRadius: Radius.chip)
-            .strokeBorder(ultracodeViolet.opacity(ultracode ? 0.3 : 0), lineWidth: 1))
-        .contentShape(Rectangle())
-        .onHover { h in withAnimation(Motion.feedback(reduceMotion: reduceMotion)) { hover = h } }
-    }
-}
-
-/// Mode chip and Model chip: native menus, so items keep macOS checkmarks, sections and keyboard behaviour.
-private struct TurnChips: View {
-    let agent: String
-    let options: AgentOptions?
-    let settings: TurnSettings
-    let set: (TurnSettings) -> Void
-
-    private var models: [ModelOption] { options?.models ?? [] }
-    private var current: ModelOption? { settings.model.flatMap { id in models.first { $0.id == id } } }
-    private var modeID: String { settings.mode ?? (agent == "codex" ? "workspace-write" : "") }
-    private var modes: [(id: String, name: String, icon: String)] {
-        TurnLabels.modes(agent).filter { $0.id != "auto" || current?.auto != false }
-    }
-    private var mode: (id: String, name: String, icon: String) {
-        TurnLabels.modes(agent).first { $0.id == modeID } ?? ("", "Default", "gearshape")
-    }
-    private var modelText: String {
-        let parts = [settings.name ?? settings.model, settings.effort.map(TurnLabels.effort)].compactMap { $0 }
-        return parts.isEmpty ? "Default" : parts.joined(separator: " · ")
-    }
-
-    private func update(_ change: (inout TurnSettings) -> Void) {
-        var s = settings
-        change(&s)
-        set(s)
-    }
-
-    private var modelBinding: Binding<String> {
-        Binding(get: { settings.model ?? "" }, set: { id in update { $0.model = id.isEmpty ? nil : id } })
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Menu {
-                Picker("Mode", selection: Binding(get: { modeID }, set: { id in update { $0.mode = id.isEmpty ? nil : id } })) {
-                    ForEach(modes, id: \.id) { Label($0.name, systemImage: $0.icon).tag($0.id) }
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Chip(icon: mode.icon, text: mode.name)
-            }
-            .menuStyle(.button).buttonStyle(IslandButtonStyle(radius: Radius.chip)).menuIndicator(.hidden).fixedSize()
-            .help("Mode")
-            .accessibilityLabel("Mode: \(mode.name)")
-
-            Menu {
-                Picker("Model", selection: modelBinding) {
-                    Text("Default").tag("")
-                    ForEach(models.filter(\.latest)) { Text($0.name).tag($0.id) }
-                }
-                .pickerStyle(.inline)
-                let older = models.filter { !$0.latest }
-                if !older.isEmpty {
-                    Menu("Older models") {
-                        Picker("Older models", selection: modelBinding) {
-                            ForEach(older) { Text($0.name).tag($0.id) }
-                        }
-                        .pickerStyle(.inline)
-                    }
-                }
-                let levels = settings.effortLevels(in: options)
-                if !levels.isEmpty {
-                    Picker("Effort", selection: Binding(get: { settings.effort ?? "" }, set: { e in update { $0.effort = e.isEmpty ? nil : e } })) {
-                        Text("Default").tag("")
-                        ForEach(levels, id: \.self) { Text(TurnLabels.effort($0)).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                }
-                if agent == "claude", current?.fast == true || current?.ultracode == true {
-                    Divider()
-                    if current?.fast == true {
-                        Toggle("Fast mode", isOn: Binding(get: { settings.fast }, set: { on in update { $0.fast = on } }))
-                    }
-                    if current?.ultracode == true {
-                        Toggle("Ultracode", isOn: Binding(get: { settings.isUltracode }, set: { on in update { $0.ultracode = on ? true : nil } }))
-                    }
-                }
-                if models.isEmpty {
-                    Text(options?.loading == true ? "Loading models…" : (options?.error ?? "Models unavailable")).disabled(true)
-                }
-            } label: {
-                Chip(icon: settings.isUltracode ? "sparkles" : (settings.fast ? "bolt.fill" : "cpu"), text: modelText, ultracode: settings.isUltracode)
-            }
-            .menuStyle(.button).buttonStyle(IslandButtonStyle(radius: Radius.chip)).menuIndicator(.hidden).fixedSize()
-            .help("Model and effort")
-            .accessibilityLabel("Model: \(settings.name ?? settings.model ?? "Default")"
-                + (settings.effort.map { ", effort \(TurnLabels.effort($0))" } ?? "") + (settings.fast ? ", fast mode" : "")
-                + (settings.isUltracode ? ", Ultracode" : ""))
         }
     }
 }
@@ -543,7 +464,10 @@ struct ChatView: View {
             } else if model.loadingChat {
                 EmptyView()
             } else if model.canReply {
+                // Centered on the message column, so the reply lines up with what it answers.
                 Composer(model: model, mode: .reply)
+                    .frame(maxWidth: 560)
+                    .frame(maxWidth: .infinity)
             } else if let s = model.historySession {
                 HStack(spacing: 8) {
                     Text(s.isDesktop ? "Reply in the desktop app" : "Open in terminal to reply")
@@ -1004,7 +928,7 @@ private struct EditSummary: View {
                     }
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
-                    .frame(height: 24)
+                    .frame(height: 22)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1166,6 +1090,7 @@ struct NewChatButton: View {
 /// Where a typed message starts a session. With nothing running it is the panel's home screen and keeps
 /// the "no sessions" prompt; otherwise it is one step from the list.
 struct NewChatView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var model: PanelModel
 
     var body: some View {
@@ -1180,27 +1105,39 @@ struct NewChatView: View {
             }
             CardArea(model: model)
             DiskAccessBanner(model: model)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    AgentMark(agent: "claude", size: 14)
-                    AgentMark(agent: "codex", size: 14)
-                }
-                .padding(.bottom, 6)
-                .accessibilityHidden(true)
-                Text(model.hasHistory ? "New session" : "No agent sessions")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ink)
-                Text(model.hasHistory ? "Describe the task. The agent starts in the folder below." : "Type below to start one, or open Claude Code or Codex.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .accessibilityElement(children: .combine)
+            // Centered, like the conversation it opens. It folds away while a picker is open,
+            // so the tray has the room and the panel stays about the same height.
+            if model.picker == nil { hero }
             Composer(model: model, mode: .new)
-                .padding(.top, 6)
+                .padding(.top, model.picker == nil ? 0 : Space.m)
             LiveUsageFooter(model: model).padding(.top, 14)
         }
+        .animation(Motion.detail(reduceMotion: reduceMotion), value: model.picker)
+    }
+
+    /// The agent that will run the task, and what to do.
+    private var hero: some View {
+        VStack(spacing: Space.s) {
+            AgentMark(agent: model.composerAgent, size: 22)
+                .id(model.composerAgent)
+                .transition(.opacity)
+                .padding(.bottom, Space.hair)
+                .accessibilityHidden(true)
+            Text(model.hasHistory ? "Hand \(Fmt.agentName(model.composerAgent)) a task" : "No agent sessions")
+                .font(TextStyle.title)
+                .foregroundStyle(ink)
+            Text(model.hasHistory ? "It starts in \(model.composerDirName)." : "Type below to start one, or open Claude Code or Codex.")
+                .font(TextStyle.meta)
+                .foregroundStyle(secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, Space.xl)
+        .padding(.top, model.hasSessionList ? Space.m : Space.xl)
+        .padding(.bottom, Space.xl)
+        .animation(Motion.feedback(reduceMotion: reduceMotion), value: model.composerAgent)
+        .accessibilityElement(children: .combine)
     }
 }
 
