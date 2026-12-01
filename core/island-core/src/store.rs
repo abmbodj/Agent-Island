@@ -263,6 +263,19 @@ pub struct Usage {
 pub struct AgentUsage {
     pub observed_at: Millis,
     pub windows: Vec<LimitWindow>,
+    /// Usage credits spent past the plan's limits this month. Only while credits are on and some are spent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<Credits>,
+}
+
+/// Amounts in the currency's minor units (cents for USD), as Claude's usage endpoint reports them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Credits {
+    pub used: f64,
+    /// The monthly cap, when one is set.
+    pub limit: Option<f64>,
+    pub currency: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -335,7 +348,9 @@ impl Store {
                 .filter(|w| w.resets_at > now)
                 .collect();
             if !windows.is_empty() {
-                self.usage.claude = Some(AgentUsage { observed_at: now, windows });
+                // The status line doesn't report credits; the last live read's stand.
+                let credits = self.usage.claude.as_ref().and_then(|u| u.credits.clone());
+                self.usage.claude = Some(AgentUsage { observed_at: now, windows, credits });
             }
             return None;
         }
@@ -885,7 +900,7 @@ impl Store {
             .filter_map(|w| window(w["used_percent"].as_f64()?, w["window_minutes"].as_u64()?, w["resets_at"].as_u64()?, now))
             .collect();
         if !windows.is_empty() {
-            self.usage.codex = Some(AgentUsage { observed_at: now, windows });
+            self.usage.codex = Some(AgentUsage { observed_at: now, windows, credits: None });
         }
     }
 
@@ -896,8 +911,39 @@ impl Store {
             .filter_map(|w| window(w["usedPercent"].as_f64()?, w["windowDurationMins"].as_u64()?, w["resetsAt"].as_u64()?, now))
             .collect();
         if !windows.is_empty() {
-            self.usage.codex = Some(AgentUsage { observed_at: now, windows });
+            self.usage.codex = Some(AgentUsage { observed_at: now, windows, credits: None });
         }
+    }
+
+    /// Claude Code's own answer to a `get_usage` request: the plan's windows read live from its usage
+    /// endpoint, and the credits spent past them. Returns false when the answer held no windows.
+    pub fn claude_usage(&mut self, r: &Value, now: Millis) -> bool {
+        let windows: Vec<LimitWindow> = [("five_hour", "5h"), ("seven_day", "7d")]
+            .iter()
+            .filter_map(|(key, label)| {
+                let w = &r["rate_limits"][key];
+                Some(LimitWindow {
+                    label: label.to_string(),
+                    used_percent: w["utilization"].as_f64()?,
+                    resets_at: iso_millis(w["resets_at"].as_str()?)?,
+                })
+            })
+            .filter(|w| w.resets_at > now)
+            .collect();
+        if windows.is_empty() {
+            return false;
+        }
+        let x = &r["rate_limits"]["extra_usage"];
+        let credits = match (x["is_enabled"].as_bool(), x["used_credits"].as_f64()) {
+            (Some(true), Some(used)) if used > 0.0 => Some(Credits {
+                used,
+                limit: x["monthly_limit"].as_f64(),
+                currency: x["currency"].as_str().filter(|c| !c.is_empty()).unwrap_or("USD").to_string(),
+            }),
+            _ => None,
+        };
+        self.usage.claude = Some(AgentUsage { observed_at: now, windows, credits });
+        true
     }
 
     /// Usage saved by an earlier run, so a restart shows the last numbers and their age instead of nothing.
@@ -1094,6 +1140,43 @@ fn attention(id: u64, tool: &str, input: &Value, now: Millis, subagent: Option<S
         releasable: false,
         channel: Channel::Hook,
     }
+}
+
+/// Milliseconds since the epoch for an ISO 8601 timestamp such as `2026-12-01T18:00:00.123+00:00` or `...Z`.
+pub fn iso_millis(t: &str) -> Option<Millis> {
+    let b = t.as_bytes();
+    let num = |r: std::ops::Range<usize>| -> Option<i64> { t.get(r)?.parse().ok() };
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (y, mo, d, h, mi, s) = (num(0..4)?, num(5..7)?, num(8..10)?, num(11..13)?, num(14..16)?, num(17..19)?);
+    let mut i = 19;
+    let mut ms = 0i64;
+    if b.get(i) == Some(&b'.') {
+        let start = i + 1;
+        i = start;
+        while b.get(i).is_some_and(u8::is_ascii_digit) { i += 1; }
+        let frac = t.get(start..i.min(start + 3))?;
+        ms = format!("{frac:0<3}").parse().ok()?;
+    }
+    let offset = match b.get(i) {
+        None | Some(b'Z') | Some(b'z') => 0,
+        Some(sign @ (b'+' | b'-')) => {
+            let hhmm = t.get(i + 1..)?.replace(':', "");
+            if hhmm.len() != 4 { return None }
+            let (oh, om): (i64, i64) = (hhmm[..2].parse().ok()?, hhmm[2..].parse().ok()?);
+            (oh * 60 + om) * 60 * if *sign == b'+' { 1 } else { -1 }
+        }
+        _ => return None,
+    };
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let (y, mo) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * mo + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let secs = days * 86_400 + h * 3600 + mi * 60 + s - offset;
+    Millis::try_from(secs * 1000 + ms).ok()
 }
 
 fn window(used: f64, minutes: u64, resets_secs: u64, now: Millis) -> Option<LimitWindow> {

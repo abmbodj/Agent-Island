@@ -78,7 +78,7 @@ fn codex_models_keep_only_listed_ones_with_their_reasoning_levels() {
     assert!(!m[0].fast && !m[0].auto);
 }
 
-use island_core::options::{fetch, fetch_modes, Options};
+use island_core::options::{claude_usage, fetch, fetch_modes, Options};
 use island_core::pr::Tools;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -276,4 +276,34 @@ fn an_alpha_build_still_races_on_its_version_number() {
     let (alpha, _) = bin("codex-alpha2", &[("codex", "echo 'codex-cli 0.169.0-alpha.11.1'".to_string())]);
     let tools = Tools { dirs: [alpha.dirs, stable.dirs].concat() };
     assert_eq!(tools.find("codex"), Some(stable_root.join("bin/codex")), "a release beats its own prerelease");
+}
+
+#[test]
+fn claude_usage_asks_claude_code_without_hooks_or_a_saved_session() {
+    // Answers initialize and get_usage, then keeps running like the real CLI: the read must kill it.
+    let claude = r#"echo "$@" > "$0.args"
+read init; read ask
+echo "$ask" > "$0.in"
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"island-init","response":{"account":{"tokenSource":"claude.ai","subscriptionType":"max"}}}}'
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"island-usage","response":{"subscription_type":"max","rate_limits":{"five_hour":{"utilization":12,"resets_at":"2099-01-01T00:00:00Z"}}}}}'
+sleep 30"#;
+    let (tools, root) = bin("usage", &[("claude", claude.to_string())]);
+    let start = Instant::now();
+    let r = claude_usage(&tools).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5), "returned once answered");
+    assert_eq!(r["account"]["tokenSource"], "claude.ai");
+    assert_eq!(r["usage"]["rate_limits"]["five_hour"]["utilization"], 12);
+    let args = std::fs::read_to_string(root.join("bin/claude.args")).unwrap();
+    assert!(args.contains("disableAllHooks") && args.contains("--no-session-persistence"), "{args}");
+    let asked: Value = serde_json::from_str(&std::fs::read_to_string(root.join("bin/claude.in")).unwrap()).unwrap();
+    assert_eq!(asked["request"], serde_json::json!({"subtype": "get_usage", "skip_behaviors": true}));
+}
+
+#[test]
+fn claude_usage_reports_a_refusal() {
+    let claude = r#"read init; read ask
+echo '{"type":"control_response","response":{"subtype":"error","request_id":"island-usage","error":"Unknown subtype get_usage"}}'
+sleep 30"#;
+    let (tools, _) = bin("usage-refused", &[("claude", claude.to_string())]);
+    assert_eq!(claude_usage(&tools).unwrap_err(), "Unknown subtype get_usage");
 }

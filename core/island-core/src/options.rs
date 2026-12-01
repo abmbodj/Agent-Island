@@ -145,6 +145,8 @@ fn run<T: Send + 'static>(tools: &Tools, agent: &str, args: &[&str], timeout: Du
     let bin = tools.find(agent).ok_or_else(|| format!("Could not find {agent} on this Mac."))?;
     let mut child = Command::new(&bin).args(args).current_dir(std::env::temp_dir())
         .env("PATH", crate::pr::search_path(&bin))
+        // Inherited from a Claude Code session (the island started from one): bare mode skips the CLI's sign-in.
+        .env_remove("CLAUDE_CODE_SIMPLE").env_remove("CLAUDECODE")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0)
         .spawn().map_err(|e| e.to_string())?;
     let pid = child.id() as i32;
@@ -213,6 +215,30 @@ pub fn fetch(tools: &Tools, agent: &str, timeout: Duration) -> Result<Vec<ModelO
         "codex" => run(tools, "codex", &["debug", "models"], timeout, read_codex),
         other => Err(format!("Unknown agent {other}")),
     }
+}
+
+/// The plan's limits, asked of Claude Code itself (`get_usage`), which reads its own sign-in and the
+/// claude.ai usage endpoint. No model is called and no session is kept. `{"account": .., "usage": ..}`.
+pub fn claude_usage(tools: &Tools) -> Result<Value, String> {
+    run(tools, "claude", &["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--no-session-persistence"], QUICK.mul_f32(2.0), read_usage)
+}
+
+fn read_usage(out: BufReader<ChildStdout>, mut input: ChildStdin) -> Result<Value, String> {
+    let ask = control("island-init", json!({"subtype": "initialize"}))
+        + &control("island-usage", json!({"subtype": "get_usage", "skip_behaviors": true}));
+    input.write_all(ask.as_bytes()).map_err(|e| e.to_string())?;
+    let mut account = Value::Null;
+    for v in out.lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
+        let r = &v["response"];
+        match r["request_id"].as_str() {
+            Some("island-init") => account = r["response"]["account"].clone(),
+            Some("island-usage") if r["subtype"] == "success" => return Ok(json!({"account": account, "usage": r["response"]})),
+            Some("island-usage") => return Err(r["error"].as_str().unwrap_or("Claude Code couldn't read usage.").into()),
+            _ => {}
+        }
+    }
+    Err("Claude Code exited without reporting usage.".into())
 }
 
 /// Claude modes that ask before each tool. An island turn runs headless and can't answer those prompts,

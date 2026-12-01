@@ -468,6 +468,20 @@ final class PanelModel: ObservableObject {
 }
 
 enum Fmt {
+    /// "$4.20 of $50 this month", from minor units (cents for USD).
+    static func credits(_ c: Credits) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .currency
+        f.currencyCode = c.currency
+        let scale = pow(10, Double(f.maximumFractionDigits))
+        let money = { (minor: Double) -> String in
+            let value = minor / scale
+            f.minimumFractionDigits = value == value.rounded() ? 0 : f.maximumFractionDigits
+            return f.string(from: NSNumber(value: value)) ?? "\(value) \(c.currency)"
+        }
+        return c.limit.map { "\(money(c.used)) of \(money($0)) this month" } ?? "\(money(c.used)) this month"
+    }
+
     static func elapsed(_ ms: Int64, now: Date) -> String {
         let s = max(0, Int(now.timeIntervalSince1970) - Int(ms / 1000))
         switch s {
