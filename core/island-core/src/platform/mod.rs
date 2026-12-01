@@ -78,4 +78,14 @@ mod windows_tests {
         group.terminate(true).unwrap();
         assert_eq!(unsafe { WaitForSingleObject(handle.as_raw_handle(), 10_000) }, 0);
     }
+
+    #[test]
+    fn short_lived_commands_start_successfully() {
+        for _ in 0..20 {
+            let mut command = Command::new("cmd.exe");
+            command.args(["/C", "exit 0"]);
+            let (mut child, _group) = process::spawn(&mut command).unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+    }
 }

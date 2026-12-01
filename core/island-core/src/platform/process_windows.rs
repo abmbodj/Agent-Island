@@ -7,12 +7,29 @@ use std::path::Path;
 use std::process::{Child, Command};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+#[repr(C)]
+struct ThreadEntry {
+    size: u32,
+    usage: u32,
+    thread_id: u32,
+    owner_pid: u32,
+    base_priority: i32,
+    delta_priority: i32,
+    flags: u32,
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+    fn Thread32First(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
+    fn Thread32Next(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
+    fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> *mut c_void;
+    fn ResumeThread(thread: *mut c_void) -> u32;
 }
 
 pub(crate) struct Group(OwnedHandle);
@@ -21,15 +38,48 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() { return Err(io::Error::last_os_error()); }
     let group = Group(unsafe { OwnedHandle::from_raw_handle(job) });
-    command.creation_flags(CREATE_NO_WINDOW);
+    // Suspend the initial thread until the process belongs to the job, so no
+    // descendant can start in the gap between creation and assignment.
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     let mut child = command.spawn()?;
-    if unsafe { AssignProcessToJobObject(group.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
-        let error = io::Error::last_os_error();
+    let ready = if unsafe { AssignProcessToJobObject(group.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        resume_initial_thread(child.id())
+    };
+    if let Err(error) = ready {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
     }
     Ok((child, group))
+}
+
+fn resume_initial_thread(pid: u32) -> io::Result<()> {
+    // Stable Rust does not expose Child's main-thread handle. A suspended new
+    // process has one thread, which can be found in a Toolhelp thread snapshot.
+    let raw = unsafe { CreateToolhelp32Snapshot(0x0000_0004, 0) }; // TH32CS_SNAPTHREAD
+    if raw as isize == -1 { return Err(io::Error::last_os_error()); }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32,
+        usage: 0, thread_id: 0, owner_pid: 0, base_priority: 0, delta_priority: 0, flags: 0 };
+    let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+    while found {
+        if entry.owner_pid == pid {
+            let raw = unsafe { OpenThread(0x0002, 0, entry.thread_id) }; // THREAD_SUSPEND_RESUME
+            if raw.is_null() { return Err(io::Error::last_os_error()); }
+            let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let count = unsafe { ResumeThread(thread.as_raw_handle()) };
+            return if count == 1 { Ok(()) } else if count == u32::MAX {
+                Err(io::Error::last_os_error())
+            } else {
+                Err(io::Error::other("unexpected initial thread suspend count"))
+            };
+        }
+        entry.size = std::mem::size_of::<ThreadEntry>() as u32;
+        found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+    }
+    Err(io::Error::other("initial thread not found"))
 }
 
 impl Group {
