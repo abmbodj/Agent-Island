@@ -181,8 +181,6 @@ struct SetupView: View {
                 _ = try CoreBridge.shared.call(["op": "applyInstall", "ids": ids])
                 if extensionToo { try EditorExtension.install() }
                 Preferences.openAtLogin = login
-                // Live Claude usage reads Claude Code's sign-in; macOS asks once, here, beside the choice.
-                if ids.contains("claude-statusline") { ClaudeUsage.askForAccess() }
             }
             DispatchQueue.main.async {
                 working = false

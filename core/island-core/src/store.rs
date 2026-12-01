@@ -250,7 +250,7 @@ pub struct Snapshot {
     pub usage: Usage,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub claude: Option<AgentUsage>,
@@ -258,14 +258,14 @@ pub struct Usage {
 }
 
 /// Rate-limit windows exactly as last reported by the agent. Never extrapolated.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsage {
     pub observed_at: Millis,
     pub windows: Vec<LimitWindow>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitWindow {
     pub label: String,
@@ -273,10 +273,15 @@ pub struct LimitWindow {
     pub resets_at: Millis,
 }
 
+/// The same usage numbers are saved again after this long, so their age survives a restart.
+const USAGE_RESAVE: Millis = 5 * 60 * 1000;
+
 #[derive(Default)]
 pub struct Store {
     sessions: Vec<Session>,
     usage: Usage,
+    /// The usage last handed out to be written to disk.
+    usage_saved: Usage,
     next_id: u64,
     /// Replies owed to waiting hooks: (attention id, exact stdout). Drained by the server.
     replies: Vec<(u64, String)>,
@@ -895,17 +900,34 @@ impl Store {
         }
     }
 
-    /// Limits the app read from the provider itself (Claude's usage endpoint). A window that hasn't started
-    /// yet has `resets_at` 0. An empty list leaves the last reading in place.
-    pub fn set_usage(&mut self, agent: &str, windows: Vec<LimitWindow>, now: Millis) {
-        let windows: Vec<LimitWindow> = windows.into_iter().filter(|w| w.resets_at == 0 || w.resets_at > now).collect();
-        if windows.is_empty() { return }
-        let slot = match agent {
-            "claude" => &mut self.usage.claude,
-            "codex" => &mut self.usage.codex,
-            _ => return,
+    /// Usage saved by an earlier run, so a restart shows the last numbers and their age instead of nothing.
+    /// Windows that reset while the app wasn't running are dropped.
+    pub fn restore_usage(&mut self, saved: &str, now: Millis) {
+        let Ok(mut u) = serde_json::from_str::<Usage>(saved) else { return };
+        for a in [&mut u.claude, &mut u.codex] {
+            if let Some(x) = a {
+                x.windows.retain(|w| now < w.resets_at);
+                if x.windows.is_empty() { *a = None }
+            }
+        }
+        self.usage_saved = u.clone();
+        self.usage = u;
+    }
+
+    /// The usage to write to disk, when it changed in a way worth keeping: different numbers, or the same
+    /// numbers read again 5 minutes later (so a restart shows an honest age). The status line reports every
+    /// few seconds while Claude Code runs; this keeps those reports from becoming writes.
+    pub fn usage_to_save(&mut self) -> Option<String> {
+        let worth = |now: &Option<AgentUsage>, saved: &Option<AgentUsage>| match (now, saved) {
+            (Some(n), Some(s)) => n.windows != s.windows || n.observed_at >= s.observed_at + USAGE_RESAVE,
+            (None, None) => false,
+            _ => true,
         };
-        *slot = Some(AgentUsage { observed_at: now, windows });
+        if !worth(&self.usage.claude, &self.usage_saved.claude) && !worth(&self.usage.codex, &self.usage_saved.codex) {
+            return None;
+        }
+        self.usage_saved = self.usage.clone();
+        serde_json::to_string(&self.usage).ok()
     }
 
     pub fn take_appserver_replies(&mut self) -> Vec<(u64, Value)> {
@@ -965,7 +987,7 @@ impl Store {
         }
         for u in [&mut self.usage.claude, &mut self.usage.codex] {
             if let Some(a) = u {
-                a.windows.retain(|w| w.resets_at == 0 || now < w.resets_at);
+                a.windows.retain(|w| now < w.resets_at);
                 if a.windows.is_empty() {
                     *u = None;
                 }
@@ -991,7 +1013,7 @@ impl Store {
             d.extend(s.subagents.iter().filter(|a| a.done).map(|a| a.since + SUBAGENT_FADE));
         }
         for u in [&self.usage.claude, &self.usage.codex].into_iter().flatten() {
-            d.extend(u.windows.iter().map(|w| w.resets_at).filter(|&r| r > 0));
+            d.extend(u.windows.iter().map(|w| w.resets_at));
         }
         d.into_iter().min()
     }

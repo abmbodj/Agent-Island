@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// Provider limits at the bottom of every expanded screen, folded into one quiet "Usage" line until asked for.
-/// Shown, they're read live from each provider (Claude's usage endpoint, Codex's app-server) when they
-/// appear and every minute after, only while the panel is open. Claude Code and Codex each get their own row.
+/// Shown, Codex's are read live when they appear and every minute after, only while the panel is open;
+/// Claude's arrive through its status line while Claude Code runs. Each provider gets its own row, and
+/// numbers that aren't fresh say how old they are.
 struct UsageFooter: View {
     @ObservedObject var model: PanelModel
     let now: Date
@@ -105,13 +106,14 @@ private struct UsageRow: View {
 
     private var message: String {
         if case .problem(let text) = note { return text }
-        return checking ? "Checking…" : "No limits yet"
+        if checking { return "Checking…" }
+        return agent == "claude" ? "Shows once Claude Code runs" : "No limits yet"
     }
 
-    /// Older than 15 minutes is labelled stale rather than presented as current.
-    private var stale: String? {
+    /// How long ago numbers older than 15 minutes were read; they show this instead of when they reset.
+    private var elapsed: String? {
         guard let usage, now.timeIntervalSince1970 * 1000 - Double(usage.observedAt) > 15 * 60 * 1000 else { return nil }
-        return "As of \(Fmt.elapsed(usage.observedAt, now: now)) ago"
+        return Fmt.elapsed(usage.observedAt, now: now)
     }
 
     var body: some View {
@@ -121,10 +123,10 @@ private struct UsageRow: View {
                 Text(Fmt.agentName(agent)).font(.system(size: 12, weight: .medium)).foregroundStyle(ink)
             }
             .frame(width: 100, alignment: .leading)
-            .help(stale ?? "Usage left in each limit window")
+            .help(elapsed.map { "Last read \($0) ago" } ?? "Usage left in each limit window")
             if let windows = usage?.windows, !windows.isEmpty {
                 ForEach(Array(windows.enumerated()), id: \.element.label) { index, w in
-                    Meter(window: w, now: now, stale: stale != nil, fillIn: revealed || waited, delay: Double(order * 2 + index) * 0.04)
+                    Meter(window: w, now: now, age: elapsed.map { "as of \($0) ago" }, fillIn: revealed || waited, delay: Double(order * 2 + index) * 0.04)
                 }
                 .transition(.opacity)
             } else {
@@ -149,8 +151,8 @@ private struct UsageRow: View {
 private struct Meter: View {
     let window: LimitWindow
     let now: Date
-    /// Older than 15 minutes: the reset time is replaced by "stale" rather than presented as current.
-    let stale: Bool
+    /// Set when the numbers aren't fresh: shown in place of the reset time.
+    let age: String?
     /// Grow the fill from empty on appearing; otherwise it's drawn settled.
     let fillIn: Bool
     /// How long after appearing the fill starts, so a row's meters fill left to right.
@@ -159,8 +161,8 @@ private struct Meter: View {
     /// The fill grows from empty when the meter appears, then follows the value.
     @State private var filled: Bool
 
-    init(window: LimitWindow, now: Date, stale: Bool, fillIn: Bool, delay: Double) {
-        (self.window, self.now, self.stale, self.fillIn, self.delay) = (window, now, stale, fillIn, delay)
+    init(window: LimitWindow, now: Date, age: String?, fillIn: Bool, delay: Double) {
+        (self.window, self.now, self.age, self.fillIn, self.delay) = (window, now, age, fillIn, delay)
         // A settled meter starts full, so it never draws a frame at empty.
         _filled = State(initialValue: !fillIn)
     }
@@ -182,7 +184,7 @@ private struct Meter: View {
             HStack(spacing: 4) {
                 Text(Self.name(window.label)).foregroundStyle(secondary)
                 Spacer(minLength: 4)
-                Text(stale ? "stale" : window.resetsAt == 0 ? "not started" : "resets \(Fmt.until(window.resetsAt, now: now))").foregroundStyle(muted).lineLimit(1)
+                Text(age ?? "resets \(Fmt.until(window.resetsAt, now: now))").foregroundStyle(muted).lineLimit(1)
             }
             .font(.system(size: 10).monospacedDigit())
             HStack(spacing: 6) {
@@ -213,7 +215,7 @@ private struct Meter: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(Self.name(window.label)) limit")
-        .accessibilityValue("\(Int(left.rounded())) percent left" + (window.resetsAt == 0 ? ", not started" : ", resets in \(Fmt.until(window.resetsAt, now: now))") + (stale ? ", last read over 15 minutes ago" : ""))
+        .accessibilityValue("\(Int(left.rounded())) percent left, resets in \(Fmt.until(window.resetsAt, now: now))" + (age.map { ", \($0)" } ?? ""))
     }
 }
 

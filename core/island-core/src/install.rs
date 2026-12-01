@@ -277,7 +277,7 @@ impl Integrations {
     pub fn plan_install(&self) -> Vec<PlanItem> {
         let mut items = vec![
             ("claude-hooks", "Claude Code hooks"),
-            ("claude-statusline", "Claude usage: live limits (macOS asks to allow Keychain access once) and status line pass-through"),
+            ("claude-statusline", "Claude usage (status line pass-through)"),
         ];
         if self.codex_home().is_dir() {
             items.push(("codex-hooks", "Codex hooks"));

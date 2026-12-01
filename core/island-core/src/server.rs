@@ -69,6 +69,8 @@ struct Inner {
     stop: AtomicBool,
     integrations: Integrations,
     home: PathBuf,
+    /// The last usage numbers, kept across restarts.
+    usage_file: PathBuf,
 }
 
 pub struct Core {
@@ -109,6 +111,13 @@ impl Inner {
         for pid in pids {
             if g.watched.insert(pid) && !watch_exit(self.kq, pid) {
                 g.store.process_exited(pid, now_ms()); // already gone
+            }
+        }
+        if let Some(usage) = g.store.usage_to_save() {
+            // Written aside and renamed into place, so a crash mid-write never leaves half a file.
+            let tmp = self.usage_file.with_extension("json.tmp");
+            if std::fs::write(&tmp, usage).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.usage_file);
             }
         }
         let json = Self::snapshot_json(g);
@@ -358,6 +367,10 @@ impl Core {
         kq_user(kq, libc::EV_ADD | libc::EV_CLEAR, 0);
         let mut store = Store::default();
         store.desktop_sessions = Some(cfg.home.join("Library/Application Support/Claude/claude-code-sessions"));
+        let usage_file = cfg.support_dir.join("usage.json");
+        if let Ok(saved) = std::fs::read_to_string(&usage_file) {
+            store.restore_usage(&saved, now_ms());
+        }
         let inner = Arc::new(Inner {
             shared: Mutex::new(Shared {
                 store,
@@ -378,6 +391,7 @@ impl Core {
             stop: AtomicBool::new(false),
             integrations,
             home: cfg.home.clone(),
+            usage_file,
         });
 
         let i = inner.clone();
@@ -534,14 +548,6 @@ impl Core {
                         json!({"installed": true})
                     }),
             },
-            "setUsage" => serde_json::from_value::<Vec<crate::store::LimitWindow>>(req["windows"].clone())
-                .map_err(|e| e.to_string())
-                .map(|w| {
-                    let mut g = self.inner.lock();
-                    g.store.set_usage(req["agent"].as_str().unwrap_or_default(), w, now_ms());
-                    self.inner.changed(&mut g);
-                    Value::Null
-                }),
             "snapshot" => Ok(serde_json::from_str(&Inner::snapshot_json(&self.inner.lock())).unwrap_or(Value::Null)),
             op => Err(format!("unknown op {op}")),
         };

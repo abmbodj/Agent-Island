@@ -116,11 +116,7 @@ struct AgentUsage: Decodable, Equatable {
 struct LimitWindow: Decodable, Equatable {
     var label: String
     var usedPercent: Double
-    /// Milliseconds; 0 for a window that hasn't started.
     var resetsAt: Int64
-
-    /// The shape the core's `setUsage` takes.
-    var request: [String: Any] { ["label": label, "usedPercent": usedPercent, "resetsAt": resetsAt] }
 }
 
 // MARK: - Bridge over the C ABI
