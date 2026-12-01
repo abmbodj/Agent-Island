@@ -52,6 +52,48 @@ enum Radius {
     static let row: CGFloat = 10
     static let card: CGFloat = 12
     static let field: CGFloat = 14
+    /// The expanded panel's outer corner.
+    static let island: CGFloat = 20
+}
+
+/// Type scale (SF Pro, steps about 1.125 apart). Nothing smaller than 11pt is text;
+/// hierarchy inside the panel comes from weight and ink before size.
+enum TextStyle {
+    /// Times, counts, reset times, footnotes.
+    static let meta = Font.system(size: 11)
+    /// Section titles, state labels, keycaps.
+    static let metaStrong = Font.system(size: 11, weight: .semibold)
+    /// Rows, buttons, text inside cards.
+    static let label = Font.system(size: 12)
+    static let labelMedium = Font.system(size: 12, weight: .medium)
+    static let labelStrong = Font.system(size: 12, weight: .semibold)
+    /// Chat prose, answer options, a question's text.
+    static let body = Font.system(size: 13)
+    static let bodyMedium = Font.system(size: 13, weight: .medium)
+    /// A card's headline: the request, or the question.
+    static let title = Font.system(size: 15, weight: .semibold)
+    /// Commands, diffs, file names.
+    static let mono = Font.system(size: 12, design: .monospaced)
+    static let monoSmall = Font.system(size: 11, design: .monospaced)
+}
+
+/// Spacing on a 2pt base. `gutter` is the panel's inner margin, shared by every screen.
+enum Space {
+    static let hair: CGFloat = 2
+    static let xs: CGFloat = 4
+    static let s: CGFloat = 6
+    static let m: CGFloat = 8
+    static let gutter: CGFloat = 10
+    static let l: CGFloat = 12
+    static let xl: CGFloat = 16
+    static let xxl: CGFloat = 24
+}
+
+/// Fixed control sizes, so every button in the panel lines up.
+enum Metrics {
+    static let control: CGFloat = 28
+    static let iconButton: CGFloat = 26
+    static let hairline: CGFloat = 1
 }
 
 /// Restrained, shared timings. Native shell code can use the durations directly.
