@@ -357,9 +357,9 @@ extension PanelModel {
         objectWillChange.send()
     }
 
-    /// Pull the model menus; the core refetches in the background when asked and an hour has passed.
     private static let optionsQueue = DispatchQueue(label: "island.options", qos: .userInitiated)
 
+    /// Pull the model menus; the core refetches in the background when asked and an hour has passed.
     /// The model menus come from the core off the main thread, so opening a chat or the composer never waits on them.
     func loadOptions(refresh: Bool) {
         // One serial queue, so replies land in the order they were asked for.
