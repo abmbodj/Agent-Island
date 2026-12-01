@@ -52,6 +52,9 @@ struct FileRecord {
     /// For toml-block files: exactly what we appended.
     #[serde(default)]
     appended: Option<String>,
+    /// Separately recorded insertions allow uninstall after intervening user edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    appended_blocks: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -329,7 +332,10 @@ impl Integrations {
             let r = m.files.get_mut(&key).unwrap();
             r.written_sha = sha(c.after.as_bytes());
             if let Some(a) = c.appended {
-                r.appended = Some(r.appended.take().unwrap_or_default() + &a);
+                if let Some(old) = r.appended.take() {
+                    r.appended_blocks.push(old);
+                }
+                r.appended_blocks.push(a);
             }
         }
         self.save_manifest(&m)
@@ -345,9 +351,13 @@ impl Integrations {
     /// Our entries removed from a file that changed after we wrote it.
     fn surgical(r: &FileRecord, current: &str, original: Option<&str>) -> Result<Option<String>, String> {
         match r.kind.as_str() {
-            "toml-block" => Ok(Some(
-                r.appended.as_deref().and_then(|b| installer::remove_block(current, b)).unwrap_or_else(|| current.to_string()),
-            )),
+            "toml-block" => {
+                let mut result = current.to_string();
+                for block in r.appended.iter().chain(r.appended_blocks.iter()).rev() {
+                    if let Some(updated) = installer::remove_block(&result, block) { result = updated; }
+                }
+                Ok(Some(result))
+            },
             _ => installer::uninstall_claude(current, original),
         }
     }

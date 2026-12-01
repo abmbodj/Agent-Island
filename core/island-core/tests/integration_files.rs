@@ -104,3 +104,25 @@ fn codex_hooks_and_trust_round_trip_byte_for_byte() {
     assert_eq!(std::fs::read_to_string(d.join("home/.codex/config.toml")).unwrap(), config);
     assert!(!d.join("home/.codex/hooks.json").exists(), "we created hooks.json, so it is removed");
 }
+
+#[test]
+fn codex_reinstall_removes_trust_blocks_after_newline_style_changes() {
+    if island_core::install::find_codex().is_none() { return; }
+    let d = tmp("codex-mixed-newlines");
+    let home = d.join("home/.codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let config = home.join("config.toml");
+    let original = "model = \"gpt-6-luna\"\n";
+    std::fs::write(&config, original).unwrap();
+    let i = Integrations::new(d.join("support"), d.join("home"));
+    i.apply_install(&["codex-hooks"]).unwrap();
+    let first = std::fs::read_to_string(&config).unwrap();
+    assert!(first.contains("trusted_hash"));
+    std::fs::write(&config, format!("{first}user_setting = true\r\n")).unwrap();
+    std::fs::remove_file(home.join("hooks.json")).unwrap();
+    i.apply_install(&["codex-hooks"]).unwrap();
+    let second = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{second}later_setting = true\r\n")).unwrap();
+    i.apply_uninstall(UninstallMode::Surgical).unwrap();
+    assert_eq!(std::fs::read_to_string(config).unwrap(), format!("{original}user_setting = true\r\nlater_setting = true\r\n"));
+}
