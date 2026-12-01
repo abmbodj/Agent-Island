@@ -15,13 +15,17 @@ final class PanelModel: ObservableObject {
     }
     /// Parent sessions whose subagents are shown (collapsed by default).
     @Published var openGroups: Set<SessionKey> = []
-    @Published var listRoute: SessionListRoute = .activity
+    @Published var listRoute: SessionListRoute = .activity {
+        didSet { if oldValue != listRoute { listPage = 0 } }
+    }
+    /// The session list never scrolls: a list longer than the panel is read a page at a time.
+    @Published var listPage = 0
     @Published var expandedProject: String?
     @Published private(set) var keepsSessionList = false
     @Published private(set) var sessionList = SessionList()
     @Published var listHeightLimit = IslandView.panelMaxHeight
     @Published var searchQuery = "" {
-        didSet { if oldValue != searchQuery { updateSearch() } }
+        didSet { if oldValue != searchQuery { listPage = 0; updateSearch() } }
     }
     @Published private(set) var searchResults: [SessionList.Entry] = []
     @Published var searchSelection: SessionList.ID?
@@ -48,6 +52,7 @@ final class PanelModel: ObservableObject {
             if !isOpen && oldValue {
                 loadingChat = false; editingTitle = nil; planReader = nil; chat = nil; entries = []; composing = false; confirmingDelete = nil
                 listRoute = .activity
+                listPage = 0
                 expandedProject = nil
                 keepsSessionList = false
                 sessionList = SessionList()

@@ -6,7 +6,6 @@ struct SessionListView: View {
     /// Measured so the rows get whatever height the card, header and usage footer leave, and scroll past that.
     @State private var cardHeight: CGFloat = 0
     @State private var headerHeight: CGFloat = 0
-    @State private var rowsHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
     private static let activityPreview = 4
     private static let projectPreview = 3
@@ -14,33 +13,23 @@ struct SessionListView: View {
 
     var body: some View {
         TimelineView(.periodic(from: model.isOpen ? .now : .distantFuture, by: 1)) { ctx in
-            // Panel padding is 4 top + 10 bottom. Keep room to browse even with a long request.
+            // Panel padding is 4 top + 10 bottom. The card keeps its natural height (it bounds its own previews);
+            // the rows get the rest, a page at a time, and always room for at least one row.
             let available = max(0, model.listHeightLimit - 14 - headerHeight - footerHeight)
-            let cardViewport = min(cardHeight, available - min(72, available / 3))
-            let room = available - cardViewport
+            // A card that leaves less than one row hides the rows until it closes; the header still counts them.
+            let room = available - cardHeight
             VStack(alignment: .leading, spacing: 0) {
-                ScrollView(.vertical, showsIndicators: cardHeight > cardViewport) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        CardArea(model: model)
-                        DiskAccessBanner(model: model)
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                VStack(alignment: .leading, spacing: 0) {
+                    CardArea(model: model)
+                    DiskAccessBanner(model: model)
                 }
-                .frame(height: cardViewport)
-                .id(model.current?.item.id)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                 listHeader
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-                let viewport = rowsHeight > 0 ? min(rowsHeight, room) : room
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        rows(ctx.date, viewport: viewport)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowsHeight = $0 }
+                if room >= ListLine.titleHeight + ListLine.rowHeight + 32 {
+                    PagedRows(model: model, lines: lines(), room: room, now: ctx.date) { line in
+                        render(line, now: ctx.date, viewport: room)
                     }
-                    .coordinateSpace(name: Self.listViewport)
-                    .frame(height: viewport)
-                    .id(model.listRoute)
-                    .onAppear { restoreSearchPosition(proxy) }
-                    .onChange(of: model.searchSelection) { _, _ in restoreSearchPosition(proxy) }
                 }
                 model.usageFooter(now: ctx.date)
                     .padding(.top, 6)
@@ -48,12 +37,6 @@ struct SessionListView: View {
             }
         }
         .staticDetailWhenReduced()
-    }
-
-    private func restoreSearchPosition(_ proxy: ScrollViewProxy) {
-        if model.listRoute == .search, let selection = model.searchSelection {
-            proxy.scrollTo(selection)
-        }
     }
 
     private var listHeader: some View {
@@ -121,54 +104,82 @@ struct SessionListView: View {
         }
     }
 
-    private func rows(_ now: Date, viewport: CGFloat) -> some View {
-        LazyVStack(alignment: .leading, spacing: 1) {
-            switch model.listRoute {
-            case .activity:
-                if model.sessionList.entries.isEmpty { sectionTitle("No tracked chats") }
-                let waiting = model.sessionList.waiting
-                if !waiting.isEmpty {
-                    sectionTitle("Needs input (\(waiting.count))")
-                    ForEach(waiting.prefix(Self.activityPreview)) { entry in row(entry, now: now) }
-                    if waiting.count > Self.activityPreview {
-                        browseButton("View all \(waiting.count) waiting") { model.listRoute = .waiting }
-                    }
-                }
-                let running = model.sessionList.running
-                if !running.isEmpty {
-                    sectionTitle("Running (\(running.count))")
-                    ForEach(running.prefix(Self.activityPreview)) { entry in row(entry, now: now) }
-                    if running.count > Self.activityPreview {
-                        browseButton("View all \(running.count) running") { model.listRoute = .running }
-                    }
-                }
-                if !model.sessionList.finished.isEmpty {
-                    sectionTitle("Recently finished")
-                    ForEach(model.sessionList.finished) { entry in
-                        row(entry, now: now, completionViewport: viewport)
-                    }
-                }
-                if !model.sessionList.groups.isEmpty {
-                    sectionTitle("By project")
-                    ForEach(model.sessionList.groups) { group in projectRows(group, now: now) }
-                }
-            case .waiting:
-                if model.sessionList.waiting.isEmpty { sectionTitle("No chats need input") }
-                ForEach(model.sessionList.waiting) { entry in row(entry, now: now) }
-            case .running:
-                if model.sessionList.running.isEmpty { sectionTitle("No running chats") }
-                ForEach(model.sessionList.running) { entry in row(entry, now: now) }
-            case .project(let id):
-                let entries = model.sessionList.groups.first { $0.id == id }?.entries ?? []
-                if entries.isEmpty { sectionTitle("No chats in this project") }
-                ForEach(entries) { entry in row(entry, now: now) }
-            case .search:
-                if model.searchResults.isEmpty { sectionTitle("No matching chats") }
-                ForEach(model.searchResults) { entry in
-                    row(entry, now: now, showProvider: true)
-                        .id(entry.id)
+    /// The current route as fixed-height lines, in reading order; `PagedRows` decides which fit.
+    private func lines() -> [ListLine] {
+        let list = model.sessionList
+        var out: [ListLine] = []
+        func entries(_ items: some Sequence<SessionList.Entry>, showProvider: Bool = false, finished: Bool = false, indented: Bool = false) {
+            for entry in items {
+                out.append(.entry(entry, height: entryHeight(entry), showProvider: showProvider, finished: finished, indented: indented))
+                if let key = entry.session, model.openGroups.contains(key),
+                   let session = model.snapshot.sessions.first(where: { $0.key == key }) {
+                    out += session.subagents.map { .subagent($0, agent: session.agent, parent: key) }
                 }
             }
+        }
+        switch model.listRoute {
+        case .activity:
+            if list.entries.isEmpty { out.append(.title("No tracked chats")) }
+            if !list.waiting.isEmpty {
+                out.append(.title("Needs input (\(list.waiting.count))"))
+                entries(list.waiting.prefix(Self.activityPreview))
+                if list.waiting.count > Self.activityPreview { out.append(.browse("View all \(list.waiting.count) waiting", .waiting)) }
+            }
+            if !list.running.isEmpty {
+                out.append(.title("Running (\(list.running.count))"))
+                entries(list.running.prefix(Self.activityPreview))
+                if list.running.count > Self.activityPreview { out.append(.browse("View all \(list.running.count) running", .running)) }
+            }
+            if !list.finished.isEmpty {
+                out.append(.title("Recently finished"))
+                entries(list.finished, finished: true)
+            }
+            if !list.groups.isEmpty {
+                out.append(.title("By project"))
+                for group in list.groups {
+                    out.append(.project(group))
+                    if model.expandedProject == group.id {
+                        entries(group.entries.prefix(Self.projectPreview), indented: true)
+                        if group.entries.count > Self.projectPreview { out.append(.browse("Browse all \(group.entries.count)", .project(group.id))) }
+                    }
+                }
+            }
+        case .waiting:
+            if list.waiting.isEmpty { out.append(.title("No chats need input")) }
+            entries(list.waiting)
+        case .running:
+            if list.running.isEmpty { out.append(.title("No running chats")) }
+            entries(list.running)
+        case .project(let id):
+            let items = list.groups.first { $0.id == id }?.entries ?? []
+            if items.isEmpty { out.append(.title("No chats in this project")) }
+            entries(items)
+        case .search:
+            if model.searchResults.isEmpty { out.append(.title("No matching chats")) }
+            entries(model.searchResults, showProvider: true)
+        }
+        return out
+    }
+
+    /// Rows without a second line (finished, idle, a chat) are shorter; the pager uses these exact heights.
+    private func entryHeight(_ entry: SessionList.Entry) -> CGFloat {
+        if let id = entry.savedID, model.confirmingDelete == id { return ListLine.rowHeight }
+        guard let key = entry.session, let session = model.snapshot.sessions.first(where: { $0.key == key }) else {
+            return ListLine.shortRowHeight
+        }
+        return model.hint[session.id] != nil || RowStatus.detail(session, state: entry.state) != nil ? ListLine.rowHeight : ListLine.shortRowHeight
+    }
+
+    @ViewBuilder
+    private func render(_ line: ListLine, now: Date, viewport: CGFloat) -> some View {
+        switch line {
+        case .title(let title): sectionTitle(title)
+        case .entry(let entry, _, let showProvider, let finished, let indented):
+            row(entry, now: now, showProvider: showProvider, completionViewport: finished ? viewport : nil)
+                .padding(.leading, indented ? 12 : 0)
+        case .subagent(let sub, let agent, _): SubagentRow(sub: sub, agent: agent, now: now)
+        case .browse(let title, let route): browseButton(title) { model.listRoute = route }
+        case .project(let group): projectRow(group)
         }
     }
 
@@ -197,7 +208,7 @@ struct SessionListView: View {
     }
 
     @ViewBuilder
-    private func projectRows(_ group: SessionList.Group, now: Date) -> some View {
+    private func projectRow(_ group: SessionList.Group) -> some View {
         let expanded = model.expandedProject == group.id
         Button { model.expandedProject = expanded ? nil : group.id } label: {
             HStack(spacing: 7) {
@@ -220,13 +231,6 @@ struct SessionListView: View {
         .buttonStyle(IslandButtonStyle(radius: Radius.chip))
         .accessibilityLabel("\(group.project.name), \(group.entries.count) \(group.entries.count == 1 ? "chat" : "chats")\(group.project.hint.map { ", " + $0 } ?? "")")
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        if expanded {
-            ForEach(group.entries.prefix(Self.projectPreview)) { entry in row(entry, now: now).padding(.leading, 12) }
-            if group.entries.count > Self.projectPreview {
-                browseButton("Browse all \(group.entries.count)") { model.listRoute = .project(group.id) }
-                    .padding(.leading, 12)
-            }
-        }
     }
 
     @ViewBuilder
@@ -241,11 +245,6 @@ struct SessionListView: View {
             SessionRow(session: session, state: entry.state, context: context, selected: selected, now: now,
                        model: model, openRow: { model.openListEntry(entry) })
                 .modifier(FinishedVisibility(model: model, entry: entry, viewport: completionViewport))
-            if model.openGroups.contains(session.key) {
-                ForEach(session.subagents, id: \.id) { sub in
-                    SubagentRow(sub: sub, agent: session.agent, now: now).transition(.opacity)
-                }
-            }
         } else if let saved {
             ChatRow(chat: saved, state: entry.state, context: context, selected: selected, model: model, openRow: { model.openListEntry(entry) })
         }
@@ -320,6 +319,7 @@ private struct SessionRow: View {
                         .frame(minWidth: 26, alignment: .trailing)
                         .fixedSize()
         }
+        .frame(height: ListLine.titleLineHeight)
     }
 
     @ViewBuilder private var detailLine: some View {
@@ -331,6 +331,7 @@ private struct SessionRow: View {
                         .truncationMode(.tail)
                         .contentTransition(.opacity)
                         .animation(Motion.feedback(reduceMotion: reduceMotion), value: detail)
+                        .frame(height: ListLine.detailLineHeight)
         }
     }
 
@@ -342,6 +343,7 @@ private struct SessionRow: View {
                     PRButton(model: model, session: session)
                     if !session.subagents.isEmpty { subagentToggle }
         }
+        .frame(height: ListLine.folderLineHeight)
         .font(.system(size: 11))
         .foregroundStyle(muted)
     }
@@ -440,5 +442,191 @@ private struct SubagentRow: View {
         .padding(.trailing, 10)
         .padding(.vertical, 4)
         .opacity(sub.done ? 0.6 : 1)
+    }
+}
+
+/// One fixed-height line of the session list. Heights are exact so pages fit without measuring.
+enum ListLine: Identifiable {
+    static let titleHeight: CGFloat = 26
+    // A row's lines are pinned to these heights (the title line holds the 22pt rename button, the folder line
+    // a 20pt toggle or delete button), so a row is exactly 9 + lines + 3 between each + 9.
+    static let titleLineHeight: CGFloat = 22
+    static let detailLineHeight: CGFloat = 16
+    static let folderLineHeight: CGFloat = 20
+    static let rowHeight: CGFloat = 9 + titleLineHeight + 3 + detailLineHeight + 3 + folderLineHeight + 9
+    static let shortRowHeight: CGFloat = 9 + titleLineHeight + 3 + folderLineHeight + 9
+    static let subagentHeight: CGFloat = 24
+    static let browseHeight: CGFloat = 28
+    static let projectHeight: CGFloat = 30
+
+    case title(String)
+    case entry(SessionList.Entry, height: CGFloat, showProvider: Bool, finished: Bool, indented: Bool)
+    case subagent(Subagent, agent: String, parent: SessionKey)
+    case browse(String, SessionListRoute)
+    case project(SessionList.Group)
+
+    var id: String {
+        switch self {
+        case .title(let t): return "title:\(t)"
+        case .entry(let e, _, _, _, _): return "entry:\(e.id)"
+        case .subagent(let s, _, let parent): return "sub:\(parent):\(s.id)"
+        case .browse(let t, _): return "browse:\(t)"
+        case .project(let g): return "project:\(g.id)"
+        }
+    }
+
+    var height: CGFloat {
+        switch self {
+        case .title: return Self.titleHeight
+        case .entry(_, let h, _, _, _): return h
+        case .subagent: return Self.subagentHeight
+        case .browse: return Self.browseHeight
+        case .project: return Self.projectHeight
+        }
+    }
+
+    var entryID: SessionList.ID? {
+        if case .entry(let e, _, _, _, _) = self { return e.id }
+        return nil
+    }
+
+    var isTitle: Bool {
+        if case .title = self { return true }
+        return false
+    }
+
+    /// A subagent under its session, or a session under its open project.
+    var isChild: Bool {
+        switch self {
+        case .subagent: return true
+        case .entry(_, _, _, _, let indented): return indented
+        default: return false
+        }
+    }
+
+    /// A title, or a parent whose children follow, never ends a page: it moves to the page its first child starts.
+    static func keepsWithNext(_ lines: [ListLine]) -> [Bool] {
+        lines.indices.map { i in
+            lines[i].isTitle || (!lines[i].isChild && i + 1 < lines.count && lines[i + 1].isChild)
+        }
+    }
+}
+
+/// The rows that fit, and a page control when they don't all fit. Never a scroll view.
+private struct PagedRows<Row: View>: View {
+    @ObservedObject var model: PanelModel
+    let lines: [ListLine]
+    let room: CGFloat
+    let now: Date
+    @ViewBuilder let render: (ListLine) -> Row
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var forward = true
+    /// The first row of the page last shown, so a reflow can turn to wherever it moved.
+    @State private var anchor: String?
+
+    private static var controlHeight: CGFloat { 32 }
+
+    var body: some View {
+        let pager = Pager(heights: lines.map(\.height), capacity: room, controlHeight: Self.controlHeight,
+                          keepsWithNext: ListLine.keepsWithNext(lines))
+        let page = min(model.listPage, pager.count - 1)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(lines[pager.pages[page]]) { line in
+                    render(line).frame(height: line.height, alignment: .top).clipped()
+                }
+            }
+            .id(page)
+            .transition(reduceMotion ? .opacity : .asymmetric(
+                insertion: .opacity.combined(with: .offset(y: forward ? 10 : -10)),
+                removal: .opacity.combined(with: .offset(y: forward ? -10 : 10))))
+            if pager.count > 1 { control(page: page, count: pager.count) }
+        }
+        .coordinateSpace(name: SessionListView.listViewport)
+        .animation(Motion.detail(reduceMotion: reduceMotion), value: page)
+        .onChange(of: model.searchSelection) { _, selection in
+            // Arrow keys move the selection; its page follows, as a scroll would have.
+            guard let selection, let line = lines.firstIndex(where: { $0.entryID == selection }) else { return }
+            turn(to: pager.page(containing: line), from: page)
+        }
+        .onChange(of: pager.count) { _, count in if model.listPage >= count { model.listPage = max(0, count - 1) } }
+        // A new route starts at its first page with nothing to follow.
+        .onChange(of: model.listRoute) { anchor = nil }
+        .onChange(of: model.searchQuery) {
+            // Typing can keep a selection that now sits on another page; keep it in view.
+            guard model.listRoute == .search, let selection = model.searchSelection,
+                  let line = lines.firstIndex(where: { $0.entryID == selection }) else { return }
+            turn(to: pager.page(containing: line), from: page)
+        }
+        // Opening subagents or a project shows the page where its parent and children start.
+        .onChange(of: model.openGroups) { old, new in
+            guard let key = new.subtracting(old).first,
+                  let line = lines.firstIndex(where: { if case .entry(let e, _, _, _, _) = $0 { return e.session == key }; return false })
+            else { return }
+            follow(line, from: page, pager: pager)
+        }
+        .onChange(of: model.expandedProject) { _, id in
+            guard let id, let line = lines.firstIndex(where: { $0.id == "project:\(id)" }) else { return }
+            follow(line, from: page, pager: pager)
+        }
+        // Anything else (a card closing, a session finishing) reflows the pages: keep the row you were reading.
+        .onChange(of: lines.map(\.id)) { _, new in
+            guard let anchor, let line = new.firstIndex(of: anchor) else { return }
+            turn(to: pager.page(containing: line), from: page)
+        }
+    }
+
+    /// Turns to a line's page and keeps following that line through reflows.
+    private func follow(_ line: Int, from page: Int, pager: Pager) {
+        anchor = lines[line].id
+        turn(to: pager.page(containing: line), from: page)
+    }
+
+    /// A page the reader chose: follow its first row, and in search move the selection onto it so Return opens what's shown.
+    private func userTurn(to target: Int, from page: Int) {
+        let pager = Pager(heights: lines.map(\.height), capacity: room, controlHeight: Self.controlHeight,
+                          keepsWithNext: ListLine.keepsWithNext(lines))
+        guard pager.pages.indices.contains(target) else { return }
+        let shown = lines[pager.pages[target]]
+        anchor = shown.first { !$0.isTitle }?.id
+        if model.listRoute == .search, let first = shown.lazy.compactMap(\.entryID).first { model.searchSelection = first }
+        turn(to: target, from: page)
+    }
+
+    private func turn(to target: Int, from page: Int) {
+        guard target != page else { return }
+        forward = target > page
+        model.listPage = target
+    }
+
+    private func control(page: Int, count: Int) -> some View {
+        HStack(spacing: 4) {
+            pageButton("chevron.left", label: "Previous page", enabled: page > 0) { userTurn(to: page - 1, from: page) }
+            Spacer(minLength: 0)
+            Text("\(page + 1) of \(count)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(muted)
+                .contentTransition(.numericText(value: Double(page)))
+                .accessibilityLabel("Page \(page + 1) of \(count)")
+            Spacer(minLength: 0)
+            pageButton("chevron.right", label: "Next page", enabled: page < count - 1) { userTurn(to: page + 1, from: page) }
+        }
+        .padding(.horizontal, 6)
+        .frame(height: Self.controlHeight)
+    }
+
+    private func pageButton(_ icon: String, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(enabled ? ink : muted.opacity(0.5))
+                .frame(width: 44, height: 26)
+                .background(RoundedRectangle(cornerRadius: Radius.control).fill(Color.white.opacity(enabled ? Lift.block : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(IslandButtonStyle(radius: Radius.control))
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }

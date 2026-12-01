@@ -1263,6 +1263,7 @@ struct ChatRow: View {
                     Spacer(minLength: 4)
                     StatusPill(status: status, agent: chat.agent)
                 }
+                .frame(height: ListLine.titleLineHeight)
                 HStack(spacing: 6) {
                     Image(systemName: "folder").font(.system(size: 9)).accessibilityHidden(true)
                     Text(context ?? Fmt.path(chat.cwd)).lineLimit(1).truncationMode(.middle)
@@ -1277,6 +1278,7 @@ struct ChatRow: View {
                     .accessibilityHidden(true) // offered as an action on the row instead
                     .help("Delete this chat")
                 }
+                .frame(height: ListLine.folderLineHeight)
                 .font(.system(size: 11))
                 .foregroundStyle(muted)
             }
