@@ -151,14 +151,15 @@ final class IslandTrajectory {
 /// Owns only silhouette/mask motion. Generation checks reject callbacks from replaced flights.
 final class IslandMotion: NSObject, CAAnimationDelegate {
     private let fill: CAShapeLayer
-    private let mask: CAShapeLayer
+    /// Layers clipped to the moving silhouette: the panel content and the sprite.
+    private let masks: [CAShapeLayer]
     private var trajectory: IslandTrajectory?
     private var envelope = CGSize.zero
     private(set) var bounds = CGRect.zero
     var isAnimating: Bool { trajectory?.isAnimating ?? false }
     var onCompletion: (() -> Void)?
 
-    init(fill: CAShapeLayer, mask: CAShapeLayer) { self.fill = fill; self.mask = mask }
+    init(fill: CAShapeLayer, masks: [CAShapeLayer]) { self.fill = fill; self.masks = masks }
 
     /// Keep window layout monotonic while CA owns an active flight. Reversals can need a
     /// smaller swept region, but shrinking now forces AppKit/SwiftUI layout on every input.
@@ -179,7 +180,7 @@ final class IslandMotion: NSObject, CAAnimationDelegate {
         if trajectory == nil {
             trajectory = IslandTrajectory(initial: shape)
             fill.path = shape.path(in: envelope)
-            mask.path = fill.path
+            masks.forEach { $0.path = fill.path }
             bounds = fill.path!.boundingBoxOfPath
             return
         }
@@ -191,9 +192,11 @@ final class IslandMotion: NSObject, CAAnimationDelegate {
         let generation = trajectory.generation
         // Replace after invalidating the old generation: CA can call animationDidStop on removal.
         fill.removeAnimation(forKey: "island.path")
-        mask.removeAnimation(forKey: "island.path")
         fill.path = shape.path(in: envelope)
-        mask.path = fill.path
+        for mask in masks {
+            mask.removeAnimation(forKey: "island.path")
+            mask.path = fill.path
+        }
         bounds = trajectory.sweptBounds(in: envelope)
         guard animate else { return }
         let animation = CAKeyframeAnimation(keyPath: "path")
@@ -205,7 +208,7 @@ final class IslandMotion: NSObject, CAAnimationDelegate {
         animation.delegate = self
         fill.add(animation, forKey: "island.path")
         animation.delegate = nil
-        mask.add(animation, forKey: "island.path")
+        masks.forEach { $0.add(animation, forKey: "island.path") }
     }
 
     func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
