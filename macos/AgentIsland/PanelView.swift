@@ -412,13 +412,14 @@ final class PanelModel: ObservableObject {
     }
 
     func submitPicks(_ a: Attention) {
-        guard let q = question(of: a), let p = picks[a.id], !p.isEmpty else { return }
+        guard staged == nil, let q = question(of: a), let p = picks[a.id], !p.isEmpty else { return }
         record(a, q, q.options.map(\.label).filter(p.contains).joined(separator: ", "), button: "submit")
     }
 
     func submitFreeText(_ a: Attention) {
         let text = freeText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let q = question(of: a), !text.isEmpty else { return }
+        // While an answer waits out its undo window, the field keeps its text rather than dropping it.
+        guard staged == nil, let q = question(of: a), !text.isEmpty else { return }
         record(a, q, text, button: "other")
     }
 

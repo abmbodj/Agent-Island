@@ -223,6 +223,13 @@ private struct CardView: View {
                     .padding(Space.m)
                     .background(RoundedRectangle(cornerRadius: Radius.control).fill(Color.white.opacity(Lift.inset)))
                     .onTapGesture { showFull.toggle() }
+                    .accessibilityAction(named: showFull ? "Show less" : "Show full command") { showFull.toggle() }
+                if Self.overflows(item.detail, lines: 3) {
+                    Button(showFull ? "Show less" : "Show full command") { showFull.toggle() }
+                        .buttonStyle(.plain)
+                        .font(TextStyle.label)
+                        .foregroundStyle(secondary)
+                }
                 // The panel never scrolls, so a very long command is cut; say so rather than hide it silently.
                 if showFull && Self.overflows(item.detail, lines: Self.fullLines) {
                     Text("Shortened here. The full command is in the agent's terminal.")

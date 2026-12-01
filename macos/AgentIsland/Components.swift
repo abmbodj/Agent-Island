@@ -21,9 +21,10 @@ private struct ActionSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .font(effective == .primary ? TextStyle.labelStrong : effective == .quiet ? TextStyle.label : TextStyle.labelMedium)
+            // Weight follows the role, so a staged primary's "Undo" keeps its width.
+            .font(role == .primary ? TextStyle.labelStrong : role == .quiet ? TextStyle.label : TextStyle.labelMedium)
             .foregroundStyle(effective == .primary ? Color.black.opacity(0.85) : effective == .quiet ? secondary : ink)
-            .padding(.horizontal, effective == .quiet ? Space.m : Space.l)
+            .padding(.horizontal, effective == .quiet ? Space.s : Space.l)
             .frame(height: Metrics.control)
             .background(RoundedRectangle(cornerRadius: Radius.control).fill(fill))
             .contentShape(Rectangle())
