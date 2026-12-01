@@ -28,12 +28,6 @@ struct SpriteTests {
         let settled = travel.state(at: 20)
         assert(settled.p == home && settled.v == .zero)
 
-        // A delayed move holds still first, then goes.
-        var delayed = SpriteTravel(at: home)
-        delayed.retarget(shoulder, at: 0, delay: 0.18)
-        assert(delayed.state(at: 0.1).p == home)
-        assert(delayed.state(at: 0.4).p.x < home.x - 10)
-
         // Stretch preserves area: whatever the velocity, the scale determinant stays 1.
         var moving = SpriteTravel.State(p: home)
         moving.v = CGVector(dx: -900, dy: 40)

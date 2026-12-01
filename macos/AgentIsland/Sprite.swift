@@ -77,23 +77,21 @@ struct SpriteTravel {
         return frames[min(max(0, i), frames.count - 1)]
     }
 
-    /// The anchor starts toward the new seat after `delay`; position and velocity carry over.
+    /// Position and velocity carry over from wherever the sprite is now.
     @discardableResult
-    mutating func retarget(_ seat: CGPoint, at time: Double, delay: Double = 0) -> Bool {
+    mutating func retarget(_ seat: CGPoint, at time: Double) -> Bool {
         guard seat != target else { return false }
         var s = state(at: time)
-        let from = target
         target = seat
         began = time
         frames = []
         let w = IslandTrajectory.omega, wb = Self.bodyOmega, sub = 4, h = Self.step / Double(sub)
-        let n = Int(((Self.span + delay) / Self.step).rounded(.up))
-        for k in 0...n {
+        let n = Int((Self.span / Self.step).rounded(.up))
+        for _ in 0...n {
             frames.append(s)
-            for j in 0..<sub {
-                let goal = Double(k) * Self.step + Double(j) * h < delay ? from : seat
-                let ax = w * w * (goal.x - s.p.x) - 2 * w * s.v.dx
-                let ay = w * w * (goal.y - s.p.y) - 2 * w * s.v.dy
+            for _ in 0..<sub {
+                let ax = w * w * (seat.x - s.p.x) - 2 * w * s.v.dx
+                let ay = w * w * (seat.y - s.p.y) - 2 * w * s.v.dy
                 s.v.dx += ax * h; s.v.dy += ay * h
                 s.p.x += s.v.dx * h; s.p.y += s.v.dy * h
                 s.ov.dx += (-wb * wb * s.o.dx - 2 * Self.bodyDamping * wb * s.ov.dx - Self.inertia * ax) * h
@@ -121,12 +119,12 @@ struct SpriteTravel {
     }
 }
 
-/// A soot sprite drawn as layers: fuzzy body, two mismatched eyes with lids, wire arms.
+/// A soot sprite drawn as layers: fuzzy body, two mismatched eyes with lids, a wire arm.
 /// Everything moves in Core Animation; between events nothing runs.
 final class Sprite {
     /// Positioned at the seat. Bounds are the sprite's own 28pt canvas, body centered.
     let layer = CALayer()
-    /// One-shot reactions and the resting sink, anchored at the feet so squash stays grounded.
+    /// The resting sink, anchored at the feet.
     private let beat = CALayer()
     /// Travel lag, stretch and lean.
     private let body = CALayer()
@@ -134,7 +132,8 @@ final class Sprite {
     /// The eyes together, turning toward where the body is going.
     private let face = CALayer()
     private let eyes: [Eye]
-    private let arms = [CAShapeLayer(), CAShapeLayer()]
+    /// The right arm, raised only to ask.
+    private let arm = CAShapeLayer()
     private var travel: SpriteTravel?
     private(set) var pose = SpritePose()
 
@@ -163,18 +162,16 @@ final class Sprite {
         fuzz.path = Self.fuzzFrames[0]
         fuzz.fillColor = Self.charcoal.cgColor
         face.frame = layer.bounds
-        for (i, arm) in arms.enumerated() {
-            arm.frame = layer.bounds
-            arm.path = Self.armPath(right: i == 1)
-            arm.strokeColor = Theme.muted.withAlphaComponent(0.85).cgColor
-            arm.fillColor = nil
-            arm.lineWidth = 0.9
-            arm.lineCap = .round
-            arm.strokeEnd = 0
-        }
+        arm.frame = layer.bounds
+        arm.path = Self.armPath()
+        arm.strokeColor = Theme.muted.withAlphaComponent(0.85).cgColor
+        arm.fillColor = nil
+        arm.lineWidth = 0.9
+        arm.lineCap = .round
+        arm.strokeEnd = 0
         layer.addSublayer(beat)
         beat.addSublayer(body)
-        arms.forEach(body.addSublayer)
+        body.addSublayer(arm)
         body.addSublayer(fuzz)
         body.addSublayer(face)
         eyes.forEach { face.addSublayer($0.blinker) }
@@ -241,7 +238,7 @@ final class Sprite {
             animate(eye.pupil, "position", to: NSValue(point: eye.pupilPosition(p.gaze)), min(duration, 0.09), key: "pose")
         }
         animate(beat, "transform", to: NSValue(caTransform3D: CATransform3DMakeTranslation(0, -p.sink, 0)), duration, key: "pose")
-        animate(arms[1], "strokeEnd", to: p.reach ? 1 : 0, duration * 1.4, key: "pose")
+        animate(arm, "strokeEnd", to: p.reach ? 1 : 0, duration * 1.4, key: "pose")
     }
 
     // MARK: Beats
@@ -320,9 +317,9 @@ final class Sprite {
         return path
     }
 
-    /// A fine wire arm from the body's side, curving up to a three-fingered hand.
-    private static func armPath(right: Bool) -> CGPath {
-        let c = canvas / 2, s: CGFloat = right ? 1 : -1
+    /// A fine wire arm from the body's right side, curving up to a three-fingered hand.
+    private static func armPath() -> CGPath {
+        let c = canvas / 2, s: CGFloat = 1
         let p = CGMutablePath()
         let hand = CGPoint(x: c + s * 9.6, y: c + 10.2)
         p.move(to: CGPoint(x: c + s * 6.4, y: c - 2))
