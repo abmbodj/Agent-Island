@@ -16,6 +16,9 @@ enum Theme {
     static let amber = NSColor(srgbRed: 1.0, green: 0.702, blue: 0.189, alpha: 1)
     /// oklch(0.80 0.17 150), reserved for "finished"
     static let green = NSColor(srgbRed: 0.368, green: 0.861, blue: 0.505, alpha: 1)
+    /// oklch(0.76 0.12 150) and oklch(0.70 0.15 25): line counts only, quieter than the status green.
+    static let diffAdded = NSColor(srgbRed: 0.462, green: 0.779, blue: 0.533, alpha: 1)
+    static let diffRemoved = NSColor(srgbRed: 0.930, green: 0.458, blue: 0.431, alpha: 1)
 
     /// Claude brand clay #D97757, oklch(0.67 0.13 39): only on the Claude mark, redder than amber.
     static let claudeClay = NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
@@ -32,6 +35,8 @@ let secondary = Color(nsColor: Theme.secondary)
 let muted = Color(nsColor: Theme.muted)
 let amber = Color(nsColor: Theme.amber)
 let green = Color(nsColor: Theme.green)
+let diffAdded = Color(nsColor: Theme.diffAdded)
+let diffRemoved = Color(nsColor: Theme.diffRemoved)
 
 /// Surface ladder: hierarchy comes from faint white lifts over notch black, never outlines, shadow or glow.
 enum Lift {

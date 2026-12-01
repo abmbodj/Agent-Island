@@ -959,11 +959,11 @@ private struct EditSummary: View {
         }
     }
 
-    /// Bright adds, muted removes, as on approval cards (red/green are reserved).
+    /// Green adds, red removes, as in any diff; the + and − carry it without color. A zero stays muted.
     private func counts(_ added: Int, _ removed: Int) -> some View {
         HStack(spacing: 4) {
-            Text("+\(added)").fontWeight(.semibold).foregroundStyle(ink)
-            Text("−\(removed)").foregroundStyle(secondary)
+            Text("+\(added)").fontWeight(.semibold).foregroundStyle(added > 0 ? diffAdded : muted)
+            Text("−\(removed)").foregroundStyle(removed > 0 ? diffRemoved : muted)
         }
         .monospacedDigit()
     }
