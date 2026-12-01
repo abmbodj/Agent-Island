@@ -171,7 +171,7 @@ final class CoreBridge {
 
     /// Synchronous request; returns the `ok` payload or throws the `error` message.
     func call(_ request: [String: Any]) throws -> Any {
-        let raw = Self.json(request).withCString { island_call($0) }
+        let raw = Perf.measure("core:\(request["op"] ?? "?")") { Self.json(request).withCString { island_call($0) } }
         guard let raw else { throw NSError(domain: "AgentIsland", code: 2) }
         defer { island_free(raw) }
         let obj = try JSONSerialization.jsonObject(with: Data(bytes: raw, count: strlen(raw))) as? [String: Any] ?? [:]

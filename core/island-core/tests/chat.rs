@@ -3,6 +3,7 @@ use island_core::chat::Chats;
 use island_core::chat::{Image, Settings};
 use island_core::pr::Tools;
 use serde_json::Value;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -828,6 +829,32 @@ fn opening_history_defers_reading_until_the_first_transcript_request() {
     assert_eq!(chats.transcript(id, 0).unwrap()["entries"][0]["text"], "after");
     chats.discard_history(id);
     assert!(chats.transcript(id, 0).is_err());
+}
+
+#[test]
+fn a_long_history_opens_at_its_recent_end() {
+    let (_, root) = fixture("long-history", &[]);
+    let file = root.join("long.jsonl");
+    let line = |i: usize| format!("{}\n", serde_json::json!({
+        "type": "user", "uuid": format!("u{i}"), "message": { "role": "user", "content": format!("message {i} {}", "x".repeat(200)) }
+    }));
+    let mut text = String::new();
+    let mut i = 0;
+    while (text.len() as u64) < island_core::chat::HISTORY_WINDOW * 2 { text += &line(i); i += 1; }
+    std::fs::write(&file, &text).unwrap();
+    let chats = Chats::default();
+    let id = chats.open_history("claude", root.to_str().unwrap(), "long", file.to_str().unwrap()).unwrap();
+    let t = chats.transcript(id, 0).unwrap();
+    let entries = t["entries"].as_array().unwrap();
+    assert_eq!(entries[0]["kind"], "notice");
+    // Every shown message is whole, and the newest is last.
+    assert!(entries[1..].iter().all(|e| e["text"].as_str().unwrap().starts_with("message ")));
+    assert!(entries.last().unwrap()["text"].as_str().unwrap().starts_with(&format!("message {} ", i - 1)));
+    assert!(entries.len() < i / 2 + 2, "read only the recent window: {} of {i}", entries.len());
+    // Lines appended later still arrive.
+    std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(line(i).as_bytes()).unwrap();
+    let more = chats.transcript(id, t["rev"].as_u64().unwrap()).unwrap();
+    assert!(more["entries"][0]["text"].as_str().unwrap().starts_with(&format!("message {i} ")));
 }
 
 #[test]

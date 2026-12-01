@@ -358,11 +358,17 @@ extension PanelModel {
     }
 
     /// Pull the model menus; the core refetches in the background when asked and an hour has passed.
+    /// The model menus come from the core off the main thread, so opening a chat or the composer never waits on them.
     func loadOptions(refresh: Bool) {
-        guard let o = try? CoreBridge.shared.call(["op": "chatOptions", "refresh": refresh], as: [String: AgentOptions].self) else { return }
-        if o != options { options = o }
-        if o.values.contains(where: \.loading) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.loadOptions(refresh: false) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let o = try? CoreBridge.shared.call(["op": "chatOptions", "refresh": refresh], as: [String: AgentOptions].self)
+            DispatchQueue.main.async {
+                guard let self, let o else { return }
+                if o != self.options { self.options = o }
+                if o.values.contains(where: \.loading) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.loadOptions(refresh: false) }
+                }
+            }
         }
     }
 
@@ -459,8 +465,9 @@ extension PanelModel {
     private func openChat(resolving resolve: @escaping () -> ChatInfo?) {
         navigate(forward: true) { [self] in
             // Resolve the history ID in the same turn that displays it. An earlier load may be cleaning up.
-            guard isOpen, chat == nil, let c = resolve() else { return }
+            guard isOpen, chat == nil, let c = Perf.measure("resolve-chat", resolve) else { return }
             entries = []
+            shownEntries = Self.entryPage
             plans = []
             planReader = nil
             planFeedback = ""
@@ -700,9 +707,9 @@ extension PanelModel {
                     if !disconnected { disconnected = true }
                     return
                 }
-                applyTranscript(transcript, to: c)
+                Perf.measure("apply-initial") { applyTranscript(transcript, to: c) }
                 loadingChat = false
-                loadOptions(refresh: true)
+                Perf.measure("load-options") { loadOptions(refresh: true) }
             }
         }
     }

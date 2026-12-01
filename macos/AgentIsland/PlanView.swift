@@ -5,15 +5,33 @@ struct PlanReaderSource: Equatable {
 }
 
 extension PanelModel {
+    /// The entries the conversation draws: the latest `shownEntries` of them, minus a planning turn's text that a
+    /// finished plan already holds. Long histories stay cheap because only the shown tail is walked, once.
     var planVisibleEntries: [ChatEntry] {
-        entries.filter { entry in
-            // A history's plan is only the proposal, so its turn's text stays.
-            guard chat?.session == nil, entry.kind == "assistant" || (entry.kind == "tool" && entry.name == "ExitPlanMode") else { return true }
+        let tail = entries.suffix(shownEntries)
+        // A history's plan is only the proposal, so its turn's text stays.
+        guard chat?.session == nil else { return Array(tail) }
+        // Walk backwards, remembering the nearest plan ahead and whether you spoke between here and it.
+        let anchors = plans.compactMap(\.entryIndex).sorted(by: >)
+        var next = 0, planAhead = false, userBeforePlan = false
+        var kept: [ChatEntry] = []
+        kept.reserveCapacity(tail.count)
+        for entry in tail.reversed() {
+            while next < anchors.count && anchors[next] > entry.index {
+                planAhead = true
+                userBeforePlan = false
+                next += 1
+            }
+            let planningText = entry.kind == "assistant" || (entry.kind == "tool" && entry.name == "ExitPlanMode")
             // A finished plan sits after its turn and already holds that turn's text.
-            guard let anchor = plans.compactMap(\.entryIndex).first(where: { $0 > entry.index }) else { return true }
-            return entries.contains { $0.index > entry.index && $0.index < anchor && $0.kind == "user" }
+            if !planningText || !planAhead || userBeforePlan { kept.append(entry) }
+            if entry.kind == "user" { userBeforePlan = true }
         }
+        return kept.reversed()
     }
+
+    /// How many entries sit above the shown tail.
+    var hiddenEntries: Int { max(0, entries.count - shownEntries) }
 
     func openSessionPlan(_ session: SessionInfo) {
         planReader = PlanReaderSource(session: session)
