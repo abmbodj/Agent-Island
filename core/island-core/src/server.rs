@@ -548,6 +548,21 @@ impl Core {
                         json!({"installed": true})
                     }),
             },
+            // Claude Code reads the plan's limits live with its own sign-in (about a second). A CLI that isn't
+            // signed in reports no account; one on an API key or another provider has no plan limits.
+            "claudeUsage" => match self.tools().find("claude") {
+                None => Ok(json!({"installed": false})),
+                Some(bin) => crate::options::claude_usage(&self.tools()).map(|r| {
+                    let signed_in = r["usage"]["subscription_type"].is_string()
+                        || r["account"]["tokenSource"].as_str().is_some_and(|t| t != "none")
+                        || r["account"]["apiKeySource"].is_string();
+                    let mut g = self.inner.lock();
+                    let limits = g.store.claude_usage(&r["usage"], now_ms());
+                    self.inner.changed(&mut g);
+                    let available = r["usage"]["rate_limits_available"].as_bool().unwrap_or(false);
+                    json!({"installed": true, "signedIn": signed_in, "available": available, "limits": limits, "bin": bin})
+                }),
+            },
             "snapshot" => Ok(serde_json::from_str(&Inner::snapshot_json(&self.inner.lock())).unwrap_or(Value::Null)),
             op => Err(format!("unknown op {op}")),
         };

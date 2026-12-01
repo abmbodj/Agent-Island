@@ -111,6 +111,16 @@ struct Usage: Decodable, Equatable {
 struct AgentUsage: Decodable, Equatable {
     var observedAt: Int64
     var windows: [LimitWindow]
+    /// Credits spent past the plan's limits this month; only while credits are on and some are spent.
+    var credits: Credits?
+}
+
+/// Amounts in the currency's minor units (cents for USD).
+struct Credits: Decodable, Equatable {
+    var observedAt: Int64
+    var used: Double
+    var limit: Double?
+    var currency: String
 }
 
 struct LimitWindow: Decodable, Equatable {

@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// Provider limits at the bottom of every expanded screen, folded into one quiet "Usage" line until asked for.
-/// Shown, Codex's are read live when they appear and every minute after, only while the panel is open;
-/// Claude's arrive through its status line while Claude Code runs. Each provider gets its own row, and
-/// numbers that aren't fresh say how old they are.
+/// Shown, each provider's are read live when they appear and every minute after, only while the panel is open;
+/// Claude's also arrive through its status line while the CLI runs. Each provider gets its own row, numbers
+/// that aren't fresh say how old they are, and credits show under the meters only while they're being spent.
 struct UsageFooter: View {
     @ObservedObject var model: PanelModel
     let now: Date
@@ -35,7 +35,8 @@ struct UsageFooter: View {
                             checking: model.usageChecking.contains(agent),
                             now: now,
                             order: index,
-                            revealed: revealed
+                            revealed: revealed,
+                            signIn: signIn
                         )
                         .transition(.opacity)
                     }
@@ -57,6 +58,15 @@ struct UsageFooter: View {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
         }
+    }
+
+    /// Terminal signs Claude Code in; the next minute's read (or the next opening) picks the sign-in up.
+    private func signIn(_ bin: String) {
+        guard ClaudeUsage.signIn(bin: bin) else {
+            model.usageNotes["claude"] = .problem("Couldn't open Terminal. Run claude auth login")
+            return
+        }
+        model.usageReadAt["claude"] = nil
     }
 
     private var toggle: some View {
@@ -98,12 +108,14 @@ private struct UsageRow: View {
     let order: Int
     /// Usage was just revealed, so the meters fill in.
     let revealed: Bool
+    let signIn: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The row first showed a message; numbers that replace it fill in too.
     @State private var waited = false
 
     private var message: String {
         if case .problem(let text) = note { return text }
+        if case .signIn = note { return "Sign in to Claude Code for live usage" }
         if checking { return "Checking…" }
         return agent == "claude" ? "Shows once Claude Code runs" : "No limits yet"
     }
@@ -114,7 +126,39 @@ private struct UsageRow: View {
         return Fmt.elapsed(usage.observedAt, now: now)
     }
 
+    /// Credits from a live read in the last 15 minutes; older ones may be from before a reset or a new month.
+    private var credits: Credits? {
+        guard let c = usage?.credits, now.timeIntervalSince1970 * 1000 - Double(c.observedAt) <= 15 * 60 * 1000 else { return nil }
+        return c
+    }
+
+    /// The CLI to sign in, while the row has nothing current to show without it.
+    private var signInBin: String? {
+        guard case .signIn(let bin) = note, usage?.windows.isEmpty ?? true || elapsed != nil else { return nil }
+        return bin
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            limits
+            if let credits {
+                HStack(spacing: 4) {
+                    Text("Credits").foregroundStyle(secondary)
+                    Spacer(minLength: 4)
+                    Text(Fmt.credits(credits)).foregroundStyle(muted).lineLimit(1)
+                }
+                .font(.system(size: 10).monospacedDigit())
+                .padding(.leading, 112)
+                .transition(.opacity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Usage credits")
+                .accessibilityValue(Fmt.credits(credits))
+            }
+        }
+        .animation(Motion.feedback(reduceMotion: reduceMotion), value: credits)
+    }
+
+    private var limits: some View {
         HStack(alignment: .center, spacing: 12) {
             HStack(spacing: 6) {
                 AgentMark(agent: agent, size: 12).accessibilityHidden(true)
@@ -133,6 +177,12 @@ private struct UsageRow: View {
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentTransition(.opacity)
+                    .transition(.opacity)
+            }
+            if let bin = signInBin {
+                BannerButton(title: "Sign in") { signIn(bin) }
+                    .help("Opens Terminal to sign Claude Code in")
+                    .accessibilityHint("Opens Terminal to sign Claude Code in")
                     .transition(.opacity)
             }
         }
