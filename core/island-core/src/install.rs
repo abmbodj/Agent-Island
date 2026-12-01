@@ -332,10 +332,13 @@ impl Integrations {
             let r = m.files.get_mut(&key).unwrap();
             r.written_sha = sha(c.after.as_bytes());
             if let Some(a) = c.appended {
-                if let Some(old) = r.appended.take() {
-                    r.appended_blocks.push(old);
+                if r.appended_blocks.is_empty() {
+                    if let Some(old) = &r.appended {
+                        r.appended_blocks.push(old.clone());
+                    }
                 }
-                r.appended_blocks.push(a);
+                r.appended_blocks.push(a.clone());
+                r.appended = Some(r.appended.take().unwrap_or_default() + &a);
             }
         }
         self.save_manifest(&m)
@@ -353,7 +356,12 @@ impl Integrations {
         match r.kind.as_str() {
             "toml-block" => {
                 let mut result = current.to_string();
-                for block in r.appended.iter().chain(r.appended_blocks.iter()).rev() {
+                let blocks: Vec<&String> = if r.appended_blocks.is_empty() {
+                    r.appended.iter().collect()
+                } else {
+                    r.appended_blocks.iter().collect()
+                };
+                for block in blocks.into_iter().rev() {
                     if let Some(updated) = installer::remove_block(&result, block) { result = updated; }
                 }
                 Ok(Some(result))

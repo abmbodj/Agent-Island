@@ -126,3 +126,24 @@ fn codex_reinstall_removes_trust_blocks_after_newline_style_changes() {
     i.apply_uninstall(UninstallMode::Surgical).unwrap();
     assert_eq!(std::fs::read_to_string(config).unwrap(), format!("{original}user_setting = true\r\nlater_setting = true\r\n"));
 }
+
+#[test]
+fn surgical_uninstall_handles_legacy_and_separate_trust_blocks_without_codex() {
+    use island_core::installer::codex_config_block;
+    let d = tmp("codex-manifest-mixed");
+    let support = d.join("support");
+    let config = d.join("home/config.toml");
+    std::fs::create_dir_all(support.join("backups")).unwrap();
+    let original = "model = \"x\"\n";
+    let block = codex_config_block(&[("hook".into(), "hash".into())]);
+    let crlf = block.replace('\n', "\r\n");
+    std::fs::write(&config, format!("{original}{block}user = true\r\n{crlf}later = true\r\n")).unwrap();
+    std::fs::write(support.join("backups/config"), original).unwrap();
+    let manifest = serde_json::json!({"files": {config.to_str().unwrap(): {
+        "existed": true, "backup": "backups/config", "writtenSha": "drifted",
+        "installedAt": 0, "kind": "toml-block", "appended": format!("{block}{block}"), "appendedBlocks": [block, block]
+    }}});
+    std::fs::write(support.join("install-manifest.json"), manifest.to_string()).unwrap();
+    Integrations::new(support, d.join("home")).apply_uninstall(UninstallMode::Surgical).unwrap();
+    assert_eq!(std::fs::read_to_string(config).unwrap(), format!("{original}user = true\r\nlater = true\r\n"));
+}
