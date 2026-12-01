@@ -15,8 +15,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 const OUTPUT_LIMIT: usize = 4_000;
 const STDERR_LIMIT: usize = 600;
 const SIGNED_OUT: &str = "Claude Code is signed out. Sign in to pick up where you left off.";
-const CLAUDE_MODES: &[&str] = &["plan", "acceptEdits", "auto", "bypassPermissions"];
-const CODEX_MODES: &[&str] = &["read-only", "workspace-write", "danger-full-access"];
 
 /// A pasted or uploaded image, base64 as the Messages API takes it.
 #[derive(Debug, Clone, Deserialize)]
@@ -55,15 +53,18 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Refuse anything a CLI could read as another flag; modes come from a fixed list.
+    /// Refuse anything a CLI could read as another flag. Modes are whatever the installed CLI lists in its
+    /// help (they change between releases), so only their shape is checked here, plus the few the island
+    /// can never serve; the CLI rejects the rest.
     pub fn validate(&self, agent: &str) -> Result<(), String> {
         for v in [&self.model, &self.effort].into_iter().flatten() {
             if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\\') {
                 return Err(format!("\"{v}\" is not a valid model or effort."));
             }
         }
-        let modes = if agent == "codex" { CODEX_MODES } else { CLAUDE_MODES };
-        if let Some(m) = self.mode.as_deref().filter(|m| !modes.contains(m)) {
+        let mode_shape = |m: &str| m.starts_with(|c: char| c.is_ascii_alphabetic())
+            && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if let Some(m) = self.mode.as_deref().filter(|m| !mode_shape(m) || !crate::options::servable(agent, m)) {
             return Err(format!("\"{m}\" is not a mode the island can run {agent} in."));
         }
         if (self.fast || self.ultracode) && agent != "claude" {
@@ -100,10 +101,11 @@ impl Settings {
     /// "Plan · Opus 5.5 · High · Fast": the non-default choices, for the transcript.
     pub fn caption(&self) -> String {
         let mode = self.mode.as_deref().map(|m| match m {
+            // ponytail: mirrors TurnLabels.known in Chat.swift; keep both in step.
             "plan" => "Plan",
             "acceptEdits" => "Accept edits",
             "auto" => "Auto",
-            "bypassPermissions" => "Bypass",
+            "bypassPermissions" => "Bypass permissions",
             "read-only" => "Read-only",
             "workspace-write" => "Workspace write",
             "danger-full-access" => "Full access",

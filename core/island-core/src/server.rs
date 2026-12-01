@@ -502,7 +502,7 @@ impl Core {
                 crate::pr::cancel(req["cwd"].as_str().unwrap_or_default());
                 Ok(Value::Null)
             }
-            "chatOptions" => Ok(self.options.get(&self.tools(), req["refresh"] == true)),
+            "chatOptions" => Ok(self.options.fetch(&self.tools(), req["refresh"] == true, req["force"] == true)),
             "chatStart" => {
                 let s = |k: &str| req[k].as_str().unwrap_or_default();
                 turn_settings(&req).and_then(|t| self.chats.start(&self.tools(), s("agent"), s("cwd"), s("text"), turn_images(&req), t)).map(|id| json!({"id": id}))

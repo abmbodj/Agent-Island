@@ -540,7 +540,10 @@ fn settings_that_could_smuggle_flags_or_unknown_modes_are_refused() {
     ] {
         assert!(chats.start(&tools, "claude", dir, "x", vec![], bad.clone()).is_err(), "{bad:?}");
     }
-    assert!(chats.start(&tools, "codex", dir, "x", vec![], s(None, None, Some("plan"), false)).is_err());
+    // Modes follow the installed CLI, so a well-formed one goes to it; anything flag-like never does.
+    for bad in ["--full-auto", "read only", "", "x\"y"] {
+        assert!(chats.start(&tools, "codex", dir, "x", vec![], s(None, None, Some(bad), false)).is_err(), "{bad}");
+    }
     assert!(chats.start(&tools, "codex", dir, "x", vec![], s(None, None, None, true)).is_err(), "fast is Claude only");
     assert!(chats.list().as_array().unwrap().is_empty(), "a refused start leaves no chat behind");
 
