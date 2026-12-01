@@ -11,6 +11,13 @@ mod tests {
         group.terminate(false).unwrap();
         assert!(!child.wait().unwrap().success());
     }
+
+    #[test]
+    fn stopping_an_already_exited_group_succeeds() {
+        let (mut child, group) = process::spawn(&mut Command::new("true")).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(group.terminate(false).is_ok());
+    }
 }
 #[cfg(windows)]
 #[path = "process_windows.rs"]
@@ -21,6 +28,9 @@ pub(crate) mod process;
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::process;
+    use std::ffi::c_void;
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -43,5 +53,29 @@ mod windows_tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+    }
+
+    #[test]
+    fn retained_job_stops_descendant_after_parent_exits() {
+        let mut command = Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-Command",
+            "$p = Start-Process ping.exe -ArgumentList '-n','30','127.0.0.1' -PassThru -WindowStyle Hidden; $p.Id"])
+            .stdout(Stdio::piped());
+        let (mut child, group) = process::spawn(&mut command).unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let pid: u32 = line.trim().parse().unwrap();
+        let handle = unsafe { OpenProcess(0x0010_0000, 0, pid) }; // SYNCHRONIZE
+        assert!(!handle.is_null());
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        assert!(child.wait().unwrap().success());
+        group.terminate(true).unwrap();
+        assert_eq!(unsafe { WaitForSingleObject(handle.as_raw_handle(), 10_000) }, 0);
     }
 }

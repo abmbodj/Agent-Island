@@ -882,12 +882,13 @@ impl Chats {
         if let Ok(chat) = self.get(id) {
             let mut g = chat.lock();
             if g.status == Status::Running {
+                if let Some(Err(error)) = g.process_group.as_ref().map(|group| group.terminate(false)) {
+                    g.error = Some(format!("Could not stop the agent: {error}"));
+                    return;
+                }
                 g.stopping = true; // also covers a Stop that lands before the process is spawned
                 g.approval = None;
                 g.question = None;
-                if let Some(Err(error)) = g.process_group.as_ref().map(|group| group.terminate(false)) {
-                    g.error = Some(format!("Could not stop the agent: {error}"));
-                }
             }
         }
     }
@@ -1064,6 +1065,7 @@ impl Chats {
             if g.stopping {
                 if let Err(error) = group.terminate(false) {
                     g.error = Some(format!("Could not stop the agent: {error}"));
+                    g.stopping = false;
                 }
             }
             g.process_group = Some(group);

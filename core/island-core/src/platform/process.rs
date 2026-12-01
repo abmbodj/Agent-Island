@@ -15,7 +15,9 @@ pub(crate) struct Group(i32);
 impl Group {
     pub(crate) fn terminate(&self, force: bool) -> std::io::Result<()> {
         let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-        if unsafe { libc::kill(-self.0, signal) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        if unsafe { libc::kill(-self.0, signal) } == 0 { return Ok(()); }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) { Ok(()) } else { Err(error) }
     }
 }
 
