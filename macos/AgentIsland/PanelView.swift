@@ -433,7 +433,8 @@ final class PanelModel: ObservableObject {
         done[q.question] = value
         freeText = ""
         if a.questions.allSatisfy({ done[$0.question] != nil }) {
-            answered[a.id] = done
+            // The last answer stays out of `answered` until the undo window closes, so its question
+            // stays on screen with the Undo ring, and Undo brings back a card you can answer again.
             stage(a, button: button, answers: done, receipt: "Answered")
         } else {
             answered[a.id] = done
