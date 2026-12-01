@@ -368,6 +368,10 @@ final class IslandController {
             model.startSearch()
             return true
         }
+        if modifiers == .command, chars == "u" { // ⌘U : show or hide usage
+            model.usageShown.toggle()
+            return true
+        }
         if cmd, chars == "[", model.canGoBack { // ⌘[ : back to the session list
             model.goBack()
             return true

@@ -1,7 +1,7 @@
 //! Session store and state machine: the single source of truth for every session's state.
 use crate::diff::{self, DiffPreview};
 use crate::protocol::HookMessage;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -265,7 +265,7 @@ pub struct AgentUsage {
     pub windows: Vec<LimitWindow>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitWindow {
     pub label: String,
@@ -697,14 +697,7 @@ impl Store {
         let params = &m["params"];
         let method = m["method"].as_str().unwrap_or_default();
         if method == "account/rateLimits/updated" {
-            let rl = &params["rateLimits"];
-            let windows: Vec<LimitWindow> = [&rl["primary"], &rl["secondary"]]
-                .into_iter()
-                .filter_map(|w| window(w["usedPercent"].as_f64()?, w["windowDurationMins"].as_u64()?, w["resetsAt"].as_u64()?, now))
-                .collect();
-            if !windows.is_empty() {
-                self.usage.codex = Some(AgentUsage { observed_at: now, windows });
-            }
+            self.codex_rate_limits(&params["rateLimits"], now);
             return;
         }
         let thread = params["threadId"].as_str().unwrap_or_default().to_string();
@@ -891,6 +884,30 @@ impl Store {
         }
     }
 
+    /// Codex's `rateLimits` object, from `account/rateLimits/read` or its update notification.
+    pub fn codex_rate_limits(&mut self, rl: &Value, now: Millis) {
+        let windows: Vec<LimitWindow> = [&rl["primary"], &rl["secondary"]]
+            .into_iter()
+            .filter_map(|w| window(w["usedPercent"].as_f64()?, w["windowDurationMins"].as_u64()?, w["resetsAt"].as_u64()?, now))
+            .collect();
+        if !windows.is_empty() {
+            self.usage.codex = Some(AgentUsage { observed_at: now, windows });
+        }
+    }
+
+    /// Limits the app read from the provider itself (Claude's usage endpoint). A window that hasn't started
+    /// yet has `resets_at` 0. An empty list leaves the last reading in place.
+    pub fn set_usage(&mut self, agent: &str, windows: Vec<LimitWindow>, now: Millis) {
+        let windows: Vec<LimitWindow> = windows.into_iter().filter(|w| w.resets_at == 0 || w.resets_at > now).collect();
+        if windows.is_empty() { return }
+        let slot = match agent {
+            "claude" => &mut self.usage.claude,
+            "codex" => &mut self.usage.codex,
+            _ => return,
+        };
+        *slot = Some(AgentUsage { observed_at: now, windows });
+    }
+
     pub fn take_appserver_replies(&mut self) -> Vec<(u64, Value)> {
         std::mem::take(&mut self.appserver_replies)
     }
@@ -948,7 +965,7 @@ impl Store {
         }
         for u in [&mut self.usage.claude, &mut self.usage.codex] {
             if let Some(a) = u {
-                a.windows.retain(|w| now < w.resets_at);
+                a.windows.retain(|w| w.resets_at == 0 || now < w.resets_at);
                 if a.windows.is_empty() {
                     *u = None;
                 }
@@ -974,7 +991,7 @@ impl Store {
             d.extend(s.subagents.iter().filter(|a| a.done).map(|a| a.since + SUBAGENT_FADE));
         }
         for u in [&self.usage.claude, &self.usage.codex].into_iter().flatten() {
-            d.extend(u.windows.iter().map(|w| w.resets_at));
+            d.extend(u.windows.iter().map(|w| w.resets_at).filter(|&r| r > 0));
         }
         d.into_iter().min()
     }

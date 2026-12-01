@@ -107,7 +107,7 @@ pub fn find_codex() -> Option<PathBuf> {
 }
 
 /// One request to a throwaway stdio `codex app-server` for `codex_home`.
-fn app_server_call(codex: &Path, codex_home: &Path, method: &str, params: Value) -> Result<Value, String> {
+pub(crate) fn app_server_call(codex: &Path, codex_home: &Path, method: &str, params: Value) -> Result<Value, String> {
     let mut child = Command::new(codex)
         .arg("app-server")
         .env("CODEX_HOME", codex_home)
@@ -277,7 +277,7 @@ impl Integrations {
     pub fn plan_install(&self) -> Vec<PlanItem> {
         let mut items = vec![
             ("claude-hooks", "Claude Code hooks"),
-            ("claude-statusline", "Claude usage (status line pass-through)"),
+            ("claude-statusline", "Claude usage: live limits (macOS asks to allow Keychain access once) and status line pass-through"),
         ];
         if self.codex_home().is_dir() {
             items.push(("codex-hooks", "Codex hooks"));

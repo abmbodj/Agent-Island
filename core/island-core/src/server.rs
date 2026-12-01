@@ -523,6 +523,23 @@ impl Core {
                 let s = |k: &str| req[k].as_str().unwrap_or_default();
                 self.chats.open_history(s("agent"), s("cwd"), s("sessionId"), s("path")).map(|id| json!({"id": id}))
             }
+            // A throwaway app-server asks Codex's servers for the account's current limits (about a second).
+            "codexUsage" => self.tools().find("codex").or_else(crate::install::find_codex).ok_or("Codex isn't installed".to_string())
+                .and_then(|codex| crate::install::app_server_call(&codex, &self.inner.home.join(".codex"), "account/rateLimits/read", json!({})))
+                .map(|r| {
+                    let mut g = self.inner.lock();
+                    g.store.codex_rate_limits(&r["rateLimits"], now_ms());
+                    self.inner.changed(&mut g);
+                    Value::Null
+                }),
+            "setUsage" => serde_json::from_value::<Vec<crate::store::LimitWindow>>(req["windows"].clone())
+                .map_err(|e| e.to_string())
+                .map(|w| {
+                    let mut g = self.inner.lock();
+                    g.store.set_usage(req["agent"].as_str().unwrap_or_default(), w, now_ms());
+                    self.inner.changed(&mut g);
+                    Value::Null
+                }),
             "snapshot" => Ok(serde_json::from_str(&Inner::snapshot_json(&self.inner.lock())).unwrap_or(Value::Null)),
             op => Err(format!("unknown op {op}")),
         };
