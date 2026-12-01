@@ -113,6 +113,13 @@ struct ChatTranscript: Decodable {
     var handoff: ChatHandoff?
     var handoffError: String?
     var question: ChatQuestionSet?
+    /// Plans, question and approval are left out when they match the `metaRevision` the pull sent.
+    var metaRevision: String?
+}
+
+private struct ChatListReply: Decodable {
+    var revision: String
+    var chats: [ChatInfo]
 }
 
 /// One turn's choices; nil is Default (no flag, the CLI's own config). Mirrors chat.rs `Settings`.
@@ -563,6 +570,7 @@ extension PanelModel {
             planFeedback = ""
             planError = nil
             rev = 0
+            transcriptMeta = ""
             chatStatus = c.status
             chatError = nil
             disconnected = false
@@ -775,7 +783,10 @@ extension PanelModel {
     }
 
     func refreshChats() {
-        if let list = try? CoreBridge.shared.call(["op": "chatList"], as: [ChatInfo].self) {
+        // The core answers null when the list is the one we already hold.
+        if let reply = try? CoreBridge.shared.call(["op": "chatList", "revision": chatListRevision], as: ChatListReply?.self) {
+            chatListRevision = reply.revision
+            let list = reply.chats
             for c in list {
                 if let session = c.sessionId { SessionTitles.shared.link(temporary: "chat:\(c.id)", session: "\(c.agent):\(session)") }
             }
@@ -820,7 +831,7 @@ extension PanelModel {
             return
         }
         do {
-            let t = try CoreBridge.shared.call(["op": "transcript", "id": c.id, "since": rev], as: ChatTranscript.self)
+            let t = try CoreBridge.shared.call(["op": "transcript", "id": c.id, "since": rev, "metaRevision": transcriptMeta], as: ChatTranscript.self)
             applyTranscript(t, to: c)
         } catch {
             disconnected = true
@@ -829,9 +840,14 @@ extension PanelModel {
 
     private func applyTranscript(_ t: ChatTranscript, to c: ChatInfo) {
         if disconnected { disconnected = false }
-        if chatApproval != t.approval { chatApproval = t.approval }
-        if let next = t.plans?.last, next.status == "ready", (next.version > (plans.last?.version ?? 0) || plans.last?.status == "writing") { planFeedback = "" }
-        if plans != (t.plans ?? []) { plans = t.plans ?? [] }
+        // Plans, question and approval come together, and only when they changed.
+        if let incoming = t.plans {
+            if chatApproval != t.approval { chatApproval = t.approval }
+            if let next = incoming.last, next.status == "ready", (next.version > (plans.last?.version ?? 0) || plans.last?.status == "writing") { planFeedback = "" }
+            if plans != incoming { plans = incoming }
+            if chatQuestion != t.question { chatQuestion = t.question; questionPicks = [:] }
+        }
+        transcriptMeta = t.metaRevision ?? ""
         if chat?.settings != t.settings { chat?.settings = t.settings }
         if rev == 0 && entries.isEmpty {
             if !t.entries.isEmpty { entries = t.entries }
@@ -849,7 +865,6 @@ extension PanelModel {
         if chat?.sessionId != t.sessionId { chat?.sessionId = t.sessionId }
         if chat?.handoff != t.handoff { chat?.handoff = t.handoff }
         if chat?.handoffError != t.handoffError { chat?.handoffError = t.handoffError }
-        if chatQuestion != t.question { chatQuestion = t.question; questionPicks = [:] }
     }
 
     /// The core is pulled, never pushed: fast while a chat is on screen, slow for the row statuses.
