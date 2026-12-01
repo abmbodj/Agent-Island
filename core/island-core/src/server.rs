@@ -530,8 +530,8 @@ impl Core {
                 self.chats.discard_history(req["id"].as_u64().unwrap_or_default());
                 Ok(Value::Null)
             }
-            "transcript" => self.chats.transcript(req["id"].as_u64().unwrap_or_default(), req["since"].as_u64().unwrap_or_default()),
-            "chatList" => Ok(self.chats.list()),
+            "transcript" => self.chats.transcript_since(req["id"].as_u64().unwrap_or_default(), req["since"].as_u64().unwrap_or_default(), req["metaRevision"].as_str()),
+            "chatList" => Ok(self.chats.list_since(req["revision"].as_str())),
             "codexTitles" => Ok(codex_titles(&self.inner.home, req).unwrap_or(Value::Null)),
             "chatHistory" => {
                 let s = |k: &str| req[k].as_str().unwrap_or_default();

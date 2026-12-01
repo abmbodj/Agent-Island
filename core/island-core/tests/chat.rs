@@ -944,3 +944,28 @@ fn missing_history_file_says_so() {
     assert_eq!(t["entries"][0]["text"], "History not available.");
     assert!(chats.open_history("claude", "/tmp", "x", "/etc/passwd").is_err());
 }
+
+#[test]
+fn unchanged_plans_question_and_list_are_not_resent() {
+    let script = r##"echo '{"type":"result","subtype":"success","is_error":false,"session_id":"quiet"}'"##;
+    let (tools, root) = fixture("quiet-pulls", &[("claude", script)]);
+    let chats = Chats::default();
+    let id = chats.start(&tools, "claude", root.to_str().unwrap(), "hi", vec![], Settings::default()).unwrap();
+    wait_for(&chats, id, "idle");
+
+    let full = chats.transcript_since(id, 0, None).unwrap();
+    assert!(full["plans"].is_array());
+    let meta = full["metaRevision"].as_str().unwrap().to_string();
+    let again = chats.transcript_since(id, 0, Some(&meta)).unwrap();
+    for key in ["plans", "question", "approval"] { assert!(again.get(key).is_none(), "{key} was re-sent") }
+    assert_eq!(again["metaRevision"], full["metaRevision"]);
+    // A stale revision gets everything again.
+    assert!(chats.transcript_since(id, 0, Some("stale")).unwrap()["plans"].is_array());
+
+    let list = chats.list_since(None);
+    let revision = list["revision"].as_str().unwrap().to_string();
+    assert_eq!(list["chats"].as_array().unwrap().len(), 1);
+    assert!(chats.list_since(Some(&revision)).is_null());
+    chats.delete(id);
+    assert_ne!(chats.list_since(Some(&revision))["chats"].as_array().unwrap().len(), 1);
+}

@@ -141,6 +141,9 @@ final class PanelModel: ObservableObject {
     @Published var loadingChat = false
     var initialChatLoads: Set<Int> = []
     var rev = 0
+    /// What the core last sent for a chat's plans, question and approval, and for the chat list; sent back so unchanged ones aren't re-sent.
+    var transcriptMeta = ""
+    var chatListRevision = ""
     var pollTimer: Timer?
     var onJump: (SessionInfo) -> Void = { _ in }
     /// Ask the controller to enter keyboard mode (e.g. to type a free-text answer).

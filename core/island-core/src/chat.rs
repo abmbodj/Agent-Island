@@ -171,6 +171,14 @@ fn truncate(s: &str, n: usize) -> String {
 }
 
 /// One line for a collapsed tool row: the field a human would recognise.
+/// A short fingerprint of a value's JSON, for callers to say "send it only if it changed".
+fn revision_of(v: &Value) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.to_string().hash(&mut h);
+    h.finish().to_string()
+}
+
 fn summarize(input: &Value) -> String {
     for k in ["command", "file_path", "path", "pattern", "url", "query", "description"] {
         if let Some(s) = input[k].as_str() {
@@ -913,20 +921,33 @@ impl Chats {
     }
 
     pub fn transcript(&self, id: u64, since: u64) -> Result<Value, String> {
+        self.transcript_since(id, since, None)
+    }
+
+    /// As `transcript`; `meta` is the `metaRevision` the caller last applied. When the plans, question and
+    /// approval are unchanged since, they are left out and the caller keeps what it has.
+    pub fn transcript_since(&self, id: u64, since: u64, meta: Option<&str>) -> Result<Value, String> {
         let chat = self.get(id)?;
         let mut g = chat.lock();
         tail(&mut g, &chat.agent);
         let entries = g.transcript.since(since);
+        let held = json!({
+            "plans": g.plans.documents(),
+            "question": g.question.as_ref().map(|q| &q.input),
+            "approval": g.approval.as_ref().map(|a| json!({"requestId":a.request_id,"tool":a.tool,"detail":serde_json::to_string_pretty(&a.input).unwrap_or_default()})),
+        });
         let mut response = json!({
             "status": g.status.name(), "error": g.error, "sessionId": g.transcript.session_id,
             "handoff": g.handoff, "handoffError": g.handoff_error, "settings": g.last,
-            "question": g.question.as_ref().map(|q| &q.input),
-            "approval": g.approval.as_ref().map(|a| json!({"requestId":a.request_id,"tool":a.tool,"detail":serde_json::to_string_pretty(&a.input).unwrap_or_default()})),
-            "plans": g.plans.documents(),
             "rev": g.transcript.rev,
         });
         // Chat summaries and handoffs also need this lock. Encode rows after releasing it.
         drop(g);
+        let revision = revision_of(&held);
+        if meta != Some(revision.as_str()) {
+            for key in ["plans", "question", "approval"] { response[key] = held[key].clone() }
+        }
+        response["metaRevision"] = json!(revision);
         response["entries"] = Value::Array(entries.into_iter().map(|(index, entry)| {
             let mut value = serde_json::to_value(entry).unwrap_or(Value::Null);
             value["index"] = json!(index);
@@ -939,6 +960,14 @@ impl Chats {
         let mut chats: Vec<_> = self.list.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|c| c.external.is_none()).cloned().collect();
         chats.sort_by_key(|c| c.id);
         Value::Array(chats.iter().map(|c| c.summary()).collect())
+    }
+
+    /// The chat list with its revision; nothing when the caller already holds that revision.
+    pub fn list_since(&self, revision: Option<&str>) -> Value {
+        let list = self.list();
+        let current = revision_of(&list);
+        if revision == Some(current.as_str()) { return Value::Null }
+        json!({"revision": current, "chats": list})
     }
 
     pub fn kill_all(&self) {
