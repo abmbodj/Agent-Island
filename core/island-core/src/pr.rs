@@ -21,7 +21,15 @@ impl Tools {
         let extra = std::env::var("AGENT_ISLAND_TOOLS").unwrap_or_default();
         let extra = extra.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect::<Vec<_>>();
         let dirs = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from).into_iter();
-        Tools { dirs: extra.into_iter().chain(dirs).chain([home.join(".local/bin"), PathBuf::from("/usr/bin")]).collect() }
+        Tools { dirs: extra.into_iter().chain(dirs).chain([home.join(".local/bin")]).chain(Self::bundled())
+            .chain([PathBuf::from("/usr/bin")]).collect() }
+    }
+
+    /// The Codex the ChatGPT and Codex desktop apps ship and keep updated themselves. It is often newer
+    /// than a standalone install (and sees newer models), so it joins the version race; it comes after the
+    /// user's own installs, which win a tie.
+    pub fn bundled() -> [PathBuf; 2] {
+        ["ChatGPT", "Codex"].map(|app| PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/codex-cli/bin")))
     }
 
     /// The tool's path. With several installs (an old Homebrew cask beside a self-updating native install),
@@ -51,24 +59,27 @@ impl Tools {
 }
 
 /// "2.1.299 (Claude Code)" -> [2, 1, 299]; empty when the tool doesn't answer within two seconds.
-fn version(bin: &Path) -> Vec<u32> {
+/// "codex-cli 0.169.0-alpha.11.1" -> ([0, 169, 0], false): a prerelease ranks below the release of the same number.
+fn version(bin: &Path) -> (Vec<u32>, bool) {
     let Ok(mut child) = Command::new(bin).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let end = Instant::now() + Duration::from_secs(2);
     while child.try_wait().ok().flatten().is_none() {
         if Instant::now() > end {
             let _ = child.kill();
             let _ = child.wait();
-            return Vec::new();
+            return (Vec::new(), false);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     let mut out = String::new();
     let _ = child.stdout.take().map(|mut s| s.read_to_string(&mut out));
-    out.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+    let number = out.split(|c: char| !(c.is_ascii_digit() || c == '.'))
         .find_map(|w| w.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>().filter(|v| v.len() > 1))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let prerelease = ["-alpha", "-beta", "-rc", "-dev"].iter().any(|p| out.contains(p));
+    (number, !prerelease)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

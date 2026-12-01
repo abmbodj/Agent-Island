@@ -1,5 +1,5 @@
 //! Model menus: parsing what each CLI reports, and fetching it in the background.
-use island_core::options::{parse_claude, parse_codex};
+use island_core::options::{parse_choices, parse_claude, parse_codex};
 use serde_json::Value;
 
 fn fx(name: &str) -> String {
@@ -44,7 +44,27 @@ fn only_the_newest_model_of_each_claude_family_counts_as_latest() {
     assert_eq!(latest, [("opus", true), ("fable", true), ("claude-haiku-4-5-20251001", true), ("claude-opus-4-6", false)]);
     let v = read("claude-initialize-short-names.jsonl");
     assert!(parse_claude(&v["response"]["response"]).iter().all(|m| m.latest));
-    assert!(parse_codex(&read("codex-models.json")).iter().all(|m| m.latest), "Codex already lists only what its own picker shows");
+    assert!(parse_codex(&read("codex-models.json")).iter().all(|m| m.latest), "one model per family: all latest");
+}
+
+#[test]
+fn older_codex_generations_of_a_family_go_under_older_models() {
+    let models = parse_codex(&read("codex-models-generations.json"));
+    let latest: Vec<&str> = models.iter().filter(|m| m.latest).map(|m| m.name.as_str()).collect();
+    assert_eq!(latest, ["GPT-6.1 Terra", "GPT-6.1-Sol", "GPT-6-Astra", "GPT-6-Luna"]);
+    assert_eq!(models.iter().filter(|m| !m.latest).count(), 4);
+    assert_eq!(models[0].description, "Efficient model that excels at visual understanding and computer use.");
+}
+
+#[test]
+fn claude_descriptions_drop_the_name_and_price() {
+    let v = serde_json::json!({"models": [
+        {"value": "opus", "displayName": "Opus", "description": "Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok"},
+        {"value": "x", "displayName": "X 1"}]});
+    let m = parse_claude(&v);
+    assert_eq!(m[0].name, "Opus 5.5");
+    assert_eq!(m[0].description, "Best for everyday, complex tasks");
+    assert_eq!(m[1].description, "");
 }
 
 #[test]
@@ -58,7 +78,7 @@ fn codex_models_keep_only_listed_ones_with_their_reasoning_levels() {
     assert!(!m[0].fast && !m[0].auto);
 }
 
-use island_core::options::{fetch, Options};
+use island_core::options::{fetch, fetch_modes, Options};
 use island_core::pr::Tools;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -92,7 +112,8 @@ fn settled(opts: &Options, tools: &Tools) -> Value {
 fn options_fetch_both_agents_in_the_background_and_cache_them() {
     // The fake claude answers initialize, then keeps running like the real one: the fetch must kill it.
     // After initialize it answers get_settings per model, like the real CLI: Ultracode only for opus.
-    let claude = format!(r#"echo "$@" > "$0.args"
+    let claude = format!(r#"case "$1" in --help) cat '{help}'; exit;; --version) echo '2.1.306 (Claude Code)'; exit;; esac
+echo "$@" > "$0.args"
 read l
 echo "$l" > "$0.in"
 echo 'not json'
@@ -105,8 +126,9 @@ while read l; do
       echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"'$id'","response":{{"applied":{{"ultracodeAvailable":'$avail'}}}}}}}}' ;;
   esac
 done
-sleep 30"#, fx("claude-initialize.jsonl"));
-    let codex = format!("cat '{}'", fx("codex-models.json"));
+sleep 30"#, fx("claude-initialize.jsonl"), help = fx("claude-help.txt"));
+    let codex = format!(r#"case "$1" in exec) cat '{}';; --version) echo 'codex-cli 0.163.0';; *) cat '{}';; esac"#,
+        fx("codex-exec-help.txt"), fx("codex-models.json"));
     let (tools, root) = bin("ok", &[("claude", claude), ("codex", codex)]);
     let opts = Options::default();
     assert_eq!(opts.get(&tools, true)["claude"]["loading"], true);
@@ -120,6 +142,47 @@ sleep 30"#, fx("claude-initialize.jsonl"));
     assert!(args.contains("disableAllHooks"), "the probe must not fire the user's hooks: {args}");
     assert!(std::fs::read_to_string(root.join("bin/claude.in")).unwrap().contains("\"initialize\""));
     assert_eq!(opts.get(&tools, true)["claude"]["loading"], false, "a fresh cache starts no new fetch");
+    assert_eq!(v["claude"]["modes"], serde_json::json!(["acceptEdits", "auto", "bypassPermissions", "plan"]),
+        "modes that would block on a prompt the island can't answer are left out");
+    assert_eq!(v["codex"]["modes"], serde_json::json!(["read-only", "workspace-write", "danger-full-access"]));
+    assert_eq!(v["claude"]["version"], "2.1.306");
+    assert_eq!(v["codex"]["version"], "0.163.0");
+    assert!(v["claude"]["checked"].as_u64().is_some());
+}
+
+#[test]
+fn an_updated_cli_is_asked_again_without_waiting_out_the_cache() {
+    let codex = format!("cat '{}'", fx("codex-models.json"));
+    let (tools, root) = bin("update", &[("codex", codex)]);
+    let opts = Options::default();
+    opts.get(&tools, true);
+    settled(&opts, &tools);
+    assert_eq!(opts.get(&tools, true)["codex"]["loading"], false, "same install, fresh list: no fetch");
+    assert_eq!(opts.fetch(&tools, false, true)["codex"]["loading"], true, "Check now fetches a fresh list again");
+    settled(&opts, &tools);
+    // A self-update replaces the binary: its modified time moves.
+    let p = root.join("bin/codex");
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&p).unwrap().set_modified(later).unwrap();
+    assert_eq!(opts.get(&tools, true)["codex"]["loading"], true, "a changed install is fetched again");
+}
+
+#[test]
+fn modes_come_from_each_clis_help_in_its_own_order() {
+    let claude = std::fs::read_to_string(fx("claude-help.txt")).unwrap();
+    assert_eq!(parse_choices(&claude, "--permission-mode <"), ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"]);
+    let codex = std::fs::read_to_string(fx("codex-exec-help.txt")).unwrap();
+    assert_eq!(parse_choices(&codex, "--sandbox <"), ["read-only", "workspace-write", "danger-full-access"]);
+    assert!(parse_choices(&claude, "--no-such-flag <").is_empty());
+    // An option without choices never borrows the next option's list.
+    let help = "  --model <model>   Model for the session\n  --permission-mode <mode>  (choices: \"a\", \"b\")";
+    assert!(parse_choices(help, "--model <").is_empty());
+}
+
+#[test]
+fn a_cli_whose_help_lists_no_modes_reports_none() {
+    let (tools, _) = bin("no-modes", &[("claude", "echo 'Usage: claude [options]'".to_string())]);
+    assert!(fetch_modes(&tools, "claude").is_empty());
 }
 
 #[test]
@@ -165,12 +228,15 @@ fn git_and_gh_keep_search_order_and_never_run_version() {
 }
 
 #[test]
-fn a_family_is_the_word_before_the_version() {
+fn a_family_is_every_word_but_the_version() {
     let v: Value = serde_json::json!({"models": [
         {"value": "a", "displayName": "Claude Opus 5.5"}, {"value": "b", "displayName": "Claude Sonnet 5.5"},
         {"value": "c", "displayName": "Claude Opus 4.6"}]});
     let latest: Vec<bool> = parse_claude(&v).iter().map(|m| m.latest).collect();
     assert_eq!(latest, [true, true, false]);
+    let v: Value = serde_json::json!({"models": [
+        {"value": "a", "displayName": "Opus 5.5 1M"}, {"value": "b", "displayName": "Sonnet 5.4 1M"}]});
+    assert!(parse_claude(&v).iter().all(|m| m.latest), "a shared qualifier doesn't make one family");
 }
 
 #[test]
@@ -190,4 +256,24 @@ done"#, fx("claude-initialize.jsonl"));
     assert!(start.elapsed() < Duration::from_secs(2), "no waiting for an answer that never comes");
     assert_eq!(models.len(), 4);
     assert!(models.iter().all(|m| !m.ultracode));
+}
+
+#[test]
+fn the_desktop_apps_bundled_codex_joins_the_search_after_the_users_own() {
+    let dirs = Tools::standard(std::path::Path::new("/Users/x")).dirs;
+    let at = |d: &str| dirs.iter().position(|p| p == std::path::Path::new(d)).unwrap_or_else(|| panic!("{d} missing: {dirs:?}"));
+    let chatgpt = at("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin");
+    assert!(at("/Users/x/.local/bin") < chatgpt && chatgpt < at("/usr/bin"));
+}
+
+#[test]
+fn an_alpha_build_still_races_on_its_version_number() {
+    let (old, _) = bin("codex-old", &[("codex", "echo 'codex-cli 0.163.0'".to_string())]);
+    let (new, new_root) = bin("codex-alpha", &[("codex", "echo 'codex-cli 0.169.0-alpha.11.1'".to_string())]);
+    let tools = Tools { dirs: [old.dirs, new.dirs].concat() };
+    assert_eq!(tools.find("codex"), Some(new_root.join("bin/codex")));
+    let (stable, stable_root) = bin("codex-stable", &[("codex", "echo 'codex-cli 0.169.0'".to_string())]);
+    let (alpha, _) = bin("codex-alpha2", &[("codex", "echo 'codex-cli 0.169.0-alpha.11.1'".to_string())]);
+    let tools = Tools { dirs: [alpha.dirs, stable.dirs].concat() };
+    assert_eq!(tools.find("codex"), Some(stable_root.join("bin/codex")), "a release beats its own prerelease");
 }
