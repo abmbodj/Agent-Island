@@ -14,8 +14,11 @@ enum Preferences {
         ((try? CoreBridge.shared.call(["op": "planUninstall"])) as? [[String: Any]] ?? []).compactMap { $0["path"] as? String }
     }
 
-    static var claudeConnected: Bool { installedPaths.contains { $0.contains("/.claude/") } }
-    static var codexConnected: Bool { installedPaths.contains { $0.hasSuffix("/.codex/hooks.json") } }
+    /// Which agents have Agent Island's hooks. One core call; screens make it off the main thread.
+    static func connections() -> (claude: Bool, codex: Bool) {
+        let paths = installedPaths
+        return (paths.contains { $0.contains("/.claude/") }, paths.contains { $0.hasSuffix("/.codex/hooks.json") })
+    }
 
     static var setupShown: Bool {
         get { UserDefaults.standard.bool(forKey: "setupShown") }
@@ -51,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if offerMoveToApplications() { return }
+        Perf.start()
         rebuildIslands()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             if DisplayChoice.raw != "active" { self?.rebuildIslands() }
@@ -82,6 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TurnSettings.selfCheck()
         #endif
         setUpStatusItem()
+        #if DEBUG
+        let dnc = DistributedNotificationCenter.default()
+        let suffix = ProcessInfo.processInfo.environment["AGENT_ISLAND_DEBUG_ID"] ?? ""
+        for (name, action) in [("settings", #selector(showSettings)), ("setup", #selector(showSetup)), ("uninstall", #selector(showUninstall))] {
+            dnc.addObserver(self, selector: action, name: .init("com.abmbodj.agentisland.debug." + name + suffix), object: nil)
+        }
+        #endif
         if !Preferences.setupShown {
             showSetup()
         }
@@ -215,20 +226,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Regular windows (setup, settings) are the only times the app activates.
     private func present<V: View>(_ key: String, title: String, content: () -> V) {
-        let w = windows[key] ?? {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: content()))
+        let w: NSWindow
+        if let existing = windows[key] {
+            w = existing
+            // A closed window starts fresh when it opens again.
+            if !w.isVisible { Perf.measure("win-content") { w.contentViewController = NSHostingController(rootView: content()) } }
+        } else {
+            // Built once: its content loads what it shows off the main thread, so the window appears at once.
+            w = Perf.measure("win-create") { NSWindow(contentViewController: NSHostingController(rootView: content())) }
             w.title = title
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
             windows[key] = w
-            return w
-        }()
-        if !w.isVisible {
-            w.contentViewController = NSHostingController(rootView: content())
-            w.center()
         }
-        NSApp.activate(ignoringOtherApps: true)
-        w.makeKeyAndOrderFront(nil)
+        if !w.isVisible { w.center() }
+        Perf.measure("win-activate") { NSApp.activate(ignoringOtherApps: true) }
+        Perf.measure("win-order") { w.makeKeyAndOrderFront(nil) }
     }
 
     private func close(_ key: String) {

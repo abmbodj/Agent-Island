@@ -83,6 +83,8 @@ private struct ChangeRow: View {
 struct SetupView: View {
     var onFinish: () -> Void
     @State private var items: [PlanItem] = []
+    @State private var loaded = false
+    @State private var working = false
     @State private var selected: Set<String> = []
     @State private var openAtLogin = true
     @State private var autoUpdate = true
@@ -101,7 +103,9 @@ struct SetupView: View {
 
             DisclosureGroup("Review changes") {
                 VStack(alignment: .leading, spacing: 18) {
-                    if items.isEmpty {
+                    if !loaded {
+                        ProgressView().controlSize(.small)
+                    } else if items.isEmpty {
                         Text("Your agents are already connected.").foregroundStyle(.secondary)
                     }
                     ForEach(items) { item in
@@ -141,11 +145,14 @@ struct SetupView: View {
             }
 
             HStack {
+                if working { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Not Now") { onFinish() }
                     .keyboardShortcut(.cancelAction)
-                Button("Set Up") { apply() }
+                    .disabled(working)
+                Button(working ? "Setting Up…" : "Set Up") { apply() }
                     .keyboardShortcut(.defaultAction)
+                    .disabled(working || !loaded)
             }
         }
         .padding(24)
@@ -154,21 +161,36 @@ struct SetupView: View {
     }
 
     private func load() {
-        items = (try? CoreBridge.shared.call(["op": "planInstall"], as: [PlanItem].self)) ?? []
-        selected = Set(items.map(\.id))
+        DispatchQueue.global(qos: .userInitiated).async {
+            let planned = (try? CoreBridge.shared.call(["op": "planInstall"], as: [PlanItem].self)) ?? []
+            DispatchQueue.main.async {
+                items = planned
+                selected = Set(planned.map(\.id))
+                loaded = true
+            }
+        }
     }
 
+    /// Config edits, the editors' own CLIs and the login item each take a while, so the window stays responsive meanwhile.
     private func apply() {
-        do {
-            _ = try CoreBridge.shared.call(["op": "applyInstall", "ids": Array(selected)])
-            if editorJump && !editors.isEmpty && !EditorExtension.anyInstalled {
-                try EditorExtension.install()
+        working = true
+        error = nil
+        let (ids, extensionToo, login) = (Array(selected), editorJump && !editors.isEmpty && !EditorExtension.anyInstalled, openAtLogin)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                _ = try CoreBridge.shared.call(["op": "applyInstall", "ids": ids])
+                if extensionToo { try EditorExtension.install() }
+                Preferences.openAtLogin = login
             }
-            Preferences.openAtLogin = openAtLogin
-            Updater.shared.automaticChecks = autoUpdate
-            onFinish()
-        } catch {
-            self.error = error.localizedDescription
+            DispatchQueue.main.async {
+                working = false
+                switch result {
+                case .success:
+                    Updater.shared.automaticChecks = autoUpdate
+                    onFinish()
+                case .failure(let e): error = e.localizedDescription
+                }
+            }
         }
     }
 }
@@ -178,13 +200,17 @@ struct SetupView: View {
 struct UninstallView: View {
     var onFinish: () -> Void
     @State private var items: [UninstallItem] = []
+    @State private var loaded = false
+    @State private var working = false
     @State private var error: String?
     private let hasExtension = EditorExtension.anyInstalled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Remove Agent Island's integrations").font(.title2.weight(.semibold))
-            if items.isEmpty && !hasExtension {
+            if !loaded {
+                ProgressView().controlSize(.small)
+            } else if items.isEmpty && !hasExtension {
                 Text("Nothing is installed.").foregroundStyle(.secondary)
             }
             if hasExtension {
@@ -211,30 +237,45 @@ struct UninstallView: View {
             }
             HStack {
                 if let drifted = items.first(where: \.drifted) {
-                    Button("Restore Backup from \(Self.date(drifted.backupDate))") { apply("exactBackup") }
+                    Button("Restore Backup from \(Self.date(drifted.backupDate))") { apply("exactBackup") }.disabled(working)
                 }
+                if working { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Cancel") { onFinish() }
                     .keyboardShortcut(.cancelAction)
-                Button("Remove") { apply("surgical") }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(items.isEmpty && !hasExtension)
+                    .disabled(working)
+                Button(working ? "Removing…" : "Remove") { apply("surgical") }
+                    .disabled(working || !loaded || (items.isEmpty && !hasExtension))
             }
         }
         .padding(24)
         .frame(width: 560)
         .onAppear {
-            items = (try? CoreBridge.shared.call(["op": "planUninstall"], as: [UninstallItem].self)) ?? []
+            DispatchQueue.global(qos: .userInitiated).async {
+                let planned = (try? CoreBridge.shared.call(["op": "planUninstall"], as: [UninstallItem].self)) ?? []
+                DispatchQueue.main.async {
+                    items = planned
+                    loaded = true
+                }
+            }
         }
     }
 
     private func apply(_ mode: String) {
-        do {
-            _ = try CoreBridge.shared.call(["op": "applyUninstall", "mode": mode])
-            EditorExtension.uninstall()
-            onFinish()
-        } catch {
-            self.error = error.localizedDescription
+        working = true
+        error = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                _ = try CoreBridge.shared.call(["op": "applyUninstall", "mode": mode])
+                EditorExtension.uninstall()
+            }
+            DispatchQueue.main.async {
+                working = false
+                switch result {
+                case .success: onFinish()
+                case .failure(let e): error = e.localizedDescription
+                }
+            }
         }
     }
 
@@ -246,12 +287,13 @@ struct UninstallView: View {
 struct SettingsView: View {
     var openSetup: () -> Void
     var openUninstall: () -> Void
-    @State private var openAtLogin = Preferences.openAtLogin
+    /// The login item's status is an XPC round trip (about 80 ms), so it is read off the main thread; nil until then.
+    @State private var openAtLogin: Bool?
     @State private var autoUpdate = Updater.shared.automaticChecks
-    @State private var connected = Preferences.claudeConnected
-    @State private var codexConnected = Preferences.codexConnected
+    /// Read off the main thread when the window opens; nil until then.
+    @State private var connected: Bool?
+    @State private var codexConnected: Bool?
     @AppStorage("autoExpand") private var autoExpand = true
-    @AppStorage("hoverDelay") private var hoverDelay = 0.1
     @AppStorage("display") private var display = "active"
     @AppStorage("chimeNeedsInput") private var chimeNeedsInput = true
     @AppStorage("chimeFinished") private var chimeFinished = true
@@ -266,8 +308,11 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("General") {
-                Toggle("Open at login", isOn: $openAtLogin)
-                    .onChange(of: openAtLogin) { _, v in Preferences.openAtLogin = v }
+                Toggle("Open at login", isOn: Binding(get: { openAtLogin ?? false }, set: { on in
+                    openAtLogin = on
+                    DispatchQueue.global(qos: .userInitiated).async { Preferences.openAtLogin = on }
+                }))
+                .disabled(openAtLogin == nil)
                 Toggle("Check for updates automatically", isOn: $autoUpdate)
                     .onChange(of: autoUpdate) { _, v in Updater.shared.automaticChecks = v }
             }
@@ -282,12 +327,6 @@ struct SettingsView: View {
                 }
                 Toggle("Expand when an agent needs you", isOn: $autoExpand)
                 Toggle("Open pull requests in the browser after creating them", isOn: $openPRAfterCreate)
-                LabeledContent("Hover delay") {
-                    HStack {
-                        Slider(value: $hoverDelay, in: 0...1, step: 0.05).frame(width: 160)
-                        Text("\(Int(hoverDelay * 1000)) ms").monospacedDigit().foregroundStyle(.secondary).frame(width: 60, alignment: .trailing)
-                    }
-                }
             }
             Section("Keyboard") {
                 LabeledContent("Summon the island") {
@@ -307,14 +346,14 @@ struct SettingsView: View {
             Section("Agents") {
                 LabeledContent("Claude Code") {
                     HStack {
-                        Text(connected ? "Connected" : "Not connected").foregroundStyle(.secondary)
-                        Button(connected ? "Review…" : "Connect…", action: openSetup)
+                        Text(Self.status(connected)).foregroundStyle(.secondary)
+                        Button(connected == true ? "Review…" : "Connect…", action: openSetup)
                     }
                 }
                 LabeledContent("Codex") {
                     HStack {
-                        Text(codexConnected ? "Connected" : "Not connected").foregroundStyle(.secondary)
-                        Button(codexConnected ? "Review…" : "Connect…", action: openSetup)
+                        Text(Self.status(codexConnected)).foregroundStyle(.secondary)
+                        Button(codexConnected == true ? "Review…" : "Connect…", action: openSetup)
                     }
                 }
             }
@@ -325,9 +364,20 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .onAppear {
-            connected = Preferences.claudeConnected
-            codexConnected = Preferences.codexConnected
+            DispatchQueue.global(qos: .userInitiated).async {
+                let c = Preferences.connections()
+                let login = Preferences.openAtLogin
+                DispatchQueue.main.async {
+                    connected = c.claude
+                    codexConnected = c.codex
+                    openAtLogin = login
+                }
+            }
         }
+    }
+
+    private static func status(_ connected: Bool?) -> String {
+        connected.map { $0 ? "Connected" : "Not connected" } ?? "Checking…"
     }
 
     private func soundRow(_ title: String, on: Binding<Bool>, name: Binding<String>, kind: Sounds.Kind) -> some View {

@@ -570,6 +570,14 @@ struct ChatView: View {
                     } else if model.entries.isEmpty && !model.disconnected {
                         empty
                     }
+                    if model.hiddenEntries > 0 && !model.loadingChat {
+                        Button { model.shownEntries += PanelModel.entryPage } label: {
+                            Text("Show earlier messages (\(model.hiddenEntries) more)")
+                                .actionSurface(.quiet)
+                        }
+                        .buttonStyle(IslandButtonStyle())
+                        .frame(maxWidth: .infinity)
+                    }
                     ForEach(model.planVisibleEntries) { e in
                         if e.kind == "plan", let plan = model.plans.first(where: { $0.entryIndex == e.index }) {
                             InlinePlan(model: model, plan: plan)
@@ -640,6 +648,7 @@ struct ChatView: View {
                 }
             }
             .animation(Motion.feedback(reduceMotion: reduceMotion), value: follow)
+            .onChange(of: follow) { _, following in model.followingLatest = following }
             .animation(nil, value: reduceMotion)
         }
     }

@@ -194,7 +194,7 @@ final class IslandView: NSView {
         // Reversals start at the presentation values, never at a hard-coded entrance offset.
         if self.expanded != wasExpanded || !animated {
             let opening = self.expanded
-            model.isOpen = opening
+            Perf.measure(opening ? "panel-open" : "panel-close") { model.isOpen = opening }
             if let layer = hosting.layer {
                 let opacity = layer.presentation()?.opacity ?? layer.opacity
                 let translation = layer.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat

@@ -89,7 +89,9 @@ final class IslandController {
     private var chatSink: AnyCancellable?
     private var accessSink: AnyCancellable?
 
-    var hoverDelay: TimeInterval { UserDefaults.standard.object(forKey: "hoverDelay") as? Double ?? 0.1 }
+    /// Hover intent before the island opens: long enough that crossing the menu bar doesn't open it.
+    /// A click opens it at once.
+    let hoverDelay: TimeInterval = 0.1
     var autoExpand: Bool { UserDefaults.standard.object(forKey: "autoExpand") as? Bool ?? true }
 
     init(screen: NSScreen? = nil) {

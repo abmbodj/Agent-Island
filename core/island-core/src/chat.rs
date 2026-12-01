@@ -153,6 +153,9 @@ impl Entry {
 #[derive(Debug, Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    /// Entry position by key (a message block or tool call id). Keys are set before an entry is pushed and entries
+    /// are never removed, so the first index for a key never moves; looking it up stays constant-time on long histories.
+    keys: HashMap<String, usize>,
     rev: u64,
     pub session_id: Option<String>,
     /// The Claude message currently streaming, to key its text blocks.
@@ -193,12 +196,14 @@ impl Transcript {
     fn push(&mut self, mut e: Entry) -> usize {
         self.rev += 1;
         e.rev = self.rev;
+        let i = self.entries.len();
+        if !e.key.is_empty() { self.keys.entry(e.key.clone()).or_insert(i); }
         self.entries.push(e);
-        self.entries.len() - 1
+        i
     }
 
     fn find(&self, key: &str) -> Option<usize> {
-        self.entries.iter().position(|e| e.key == key)
+        self.keys.get(key).copied()
     }
 
     pub fn user(&mut self, text: &str, caption: String, images: usize) {
@@ -511,6 +516,9 @@ struct State {
 }
 
 /// A hook-reported session's own transcript file, read into the chat view as it grows.
+/// How much of a session's history file a conversation reads when it opens: the most recent 4 MB.
+pub const HISTORY_WINDOW: u64 = 4 * 1024 * 1024;
+
 struct History {
     path: PathBuf,
     offset: u64,
@@ -526,9 +534,20 @@ fn tail(g: &mut State, agent: &str) {
         return;
     };
     let len = f.metadata().map_or(0, |m| m.len());
+    // A long history opens at its recent end: reading a 100 MB file whole takes seconds, and nobody scrolls that far.
+    let skipped = h.offset == 0 && len > HISTORY_WINDOW;
+    // One byte before the window, so a window that starts exactly on a line keeps that line.
+    if skipped { h.offset = len - HISTORY_WINDOW - 1 }
     if len <= h.offset || f.seek(SeekFrom::Start(h.offset)).is_err() { return }
     let mut buf = Vec::new();
     if f.take(len - h.offset).read_to_end(&mut buf).is_err() { return }
+    if skipped {
+        g.transcript.notice("Earlier messages aren't shown here. The full conversation is in the session's history.");
+        // Drop the line the window starts inside; with no line end yet, wait for one.
+        let Some(start) = buf.iter().position(|&b| b == b'\n').map(|i| i + 1) else { return };
+        h.offset += start as u64;
+        buf.drain(..start);
+    }
     let Some(end) = buf.iter().rposition(|&b| b == b'\n').map(|i| i + 1) else { return }; // a line still being written waits
     h.offset += end as u64;
     for line in buf[..end].split(|&b| b == b'\n') {

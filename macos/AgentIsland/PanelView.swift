@@ -94,6 +94,12 @@ final class PanelModel: ObservableObject {
     @Published var sendingPlan = false
     @Published var planError: String?
     @Published var entries: [ChatEntry] = []
+    /// How many of the latest entries the conversation draws; earlier ones load on request, a page at a time.
+    @Published var shownEntries = PanelModel.entryPage
+    static let entryPage = 200
+    /// The conversation is pinned to its latest message. While you read further up, new entries widen the shown
+    /// window instead of sliding it, so nothing moves under you.
+    var followingLatest = true
     @Published var chatStatus = "idle"
     @Published var chatError: String?
     @Published var disconnected = false
