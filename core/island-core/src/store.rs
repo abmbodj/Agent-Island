@@ -1,7 +1,7 @@
 //! Session store and state machine: the single source of truth for every session's state.
 use crate::diff::{self, DiffPreview};
 use crate::protocol::HookMessage;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -250,7 +250,7 @@ pub struct Snapshot {
     pub usage: Usage,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub claude: Option<AgentUsage>,
@@ -258,14 +258,14 @@ pub struct Usage {
 }
 
 /// Rate-limit windows exactly as last reported by the agent. Never extrapolated.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsage {
     pub observed_at: Millis,
     pub windows: Vec<LimitWindow>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitWindow {
     pub label: String,
@@ -273,10 +273,15 @@ pub struct LimitWindow {
     pub resets_at: Millis,
 }
 
+/// The same usage numbers are saved again after this long, so their age survives a restart.
+const USAGE_RESAVE: Millis = 5 * 60 * 1000;
+
 #[derive(Default)]
 pub struct Store {
     sessions: Vec<Session>,
     usage: Usage,
+    /// The usage last handed out to be written to disk.
+    usage_saved: Usage,
     next_id: u64,
     /// Replies owed to waiting hooks: (attention id, exact stdout). Drained by the server.
     replies: Vec<(u64, String)>,
@@ -697,14 +702,7 @@ impl Store {
         let params = &m["params"];
         let method = m["method"].as_str().unwrap_or_default();
         if method == "account/rateLimits/updated" {
-            let rl = &params["rateLimits"];
-            let windows: Vec<LimitWindow> = [&rl["primary"], &rl["secondary"]]
-                .into_iter()
-                .filter_map(|w| window(w["usedPercent"].as_f64()?, w["windowDurationMins"].as_u64()?, w["resetsAt"].as_u64()?, now))
-                .collect();
-            if !windows.is_empty() {
-                self.usage.codex = Some(AgentUsage { observed_at: now, windows });
-            }
+            self.codex_rate_limits(&params["rateLimits"], now);
             return;
         }
         let thread = params["threadId"].as_str().unwrap_or_default().to_string();
@@ -889,6 +887,47 @@ impl Store {
         if !windows.is_empty() {
             self.usage.codex = Some(AgentUsage { observed_at: now, windows });
         }
+    }
+
+    /// Codex's `rateLimits` object, from `account/rateLimits/read` or its update notification.
+    pub fn codex_rate_limits(&mut self, rl: &Value, now: Millis) {
+        let windows: Vec<LimitWindow> = [&rl["primary"], &rl["secondary"]]
+            .into_iter()
+            .filter_map(|w| window(w["usedPercent"].as_f64()?, w["windowDurationMins"].as_u64()?, w["resetsAt"].as_u64()?, now))
+            .collect();
+        if !windows.is_empty() {
+            self.usage.codex = Some(AgentUsage { observed_at: now, windows });
+        }
+    }
+
+    /// Usage saved by an earlier run, so a restart shows the last numbers and their age instead of nothing.
+    /// Windows that reset while the app wasn't running are dropped.
+    pub fn restore_usage(&mut self, saved: &str, now: Millis) {
+        let Ok(mut u) = serde_json::from_str::<Usage>(saved) else { return };
+        for a in [&mut u.claude, &mut u.codex] {
+            if let Some(x) = a {
+                x.windows.retain(|w| now < w.resets_at);
+                if x.windows.is_empty() { *a = None }
+            }
+        }
+        self.usage_saved = u.clone();
+        self.usage = u;
+    }
+
+    /// The usage to write to disk, when it changed in a way worth keeping: different numbers, or the same
+    /// numbers read again 5 minutes later (so a restart shows an honest age). The status line reports every
+    /// few seconds while Claude Code runs; this keeps those reports from becoming writes.
+    pub fn usage_to_save(&mut self) -> Option<String> {
+        let worth = |now: &Option<AgentUsage>, saved: &Option<AgentUsage>| match (now, saved) {
+            (Some(n), Some(s)) => n.windows != s.windows || n.observed_at >= s.observed_at + USAGE_RESAVE,
+            (None, None) => false,
+            _ => true,
+        };
+        if !worth(&self.usage.claude, &self.usage_saved.claude) && !worth(&self.usage.codex, &self.usage_saved.codex) {
+            return None;
+        }
+        self.usage_saved = self.usage.clone();
+        serde_json::to_string(&self.usage).ok()
     }
 
     pub fn take_appserver_replies(&mut self) -> Vec<(u64, Value)> {

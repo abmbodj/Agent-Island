@@ -100,6 +100,15 @@ final class PanelModel: ObservableObject {
     /// The conversation is pinned to its latest message. While you read further up, new entries widen the shown
     /// window instead of sliding it, so nothing moves under you.
     var followingLatest = true
+    /// The usage meters are folded away until asked for (⌘U or the eye), and stay as the user left them.
+    @Published var usageShown = UserDefaults.standard.bool(forKey: "usageShown") {
+        didSet { UserDefaults.standard.set(usageShown, forKey: "usageShown") }
+    }
+    /// What each provider's row says instead of numbers after its last read, keyed by agent.
+    @Published var usageNotes: [String: UsageNote] = [:]
+    /// Providers being read right now, and when each was last read.
+    @Published var usageChecking: Set<String> = []
+    var usageReadAt: [String: Date] = [:]
     @Published var chatStatus = "idle"
     @Published var chatError: String?
     @Published var disconnected = false

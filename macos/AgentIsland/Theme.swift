@@ -113,6 +113,10 @@ enum Motion {
     static func navigation(reduceMotion: Bool) -> Animation {
         reduceMotion ? .easeOut(duration: feedbackDuration) : .timingCurve(0.22, 1, 0.36, 1, duration: navigationDuration)
     }
+    /// A meter filling in from empty when it first appears: long enough to read as a measurement.
+    static func fill(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .timingCurve(0.22, 1, 0.36, 1, duration: 0.5)
+    }
     static var screen: Animation { navigation(reduceMotion: Theme.reduceMotion) }
     static var quick: Animation? { detail(reduceMotion: Theme.reduceMotion) }
 }

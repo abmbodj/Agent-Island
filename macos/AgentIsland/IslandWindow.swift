@@ -200,6 +200,9 @@ final class IslandController {
             self?.setExpanded(true, pinned: true)
             self?.model.openCompose()
         }))
+        observers.append((dnc, dnc.addObserver(forName: Self.debugName("usage"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.usageShown.toggle()
+        }))
         // Writes a PNG of the island window to a path under /tmp (no Screen Recording permission needed).
         observers.append((dnc, dnc.addObserver(forName: Self.debugName("snapshot"), object: nil, queue: .main) { [weak self] n in
             guard let path = n.object as? String, path.hasPrefix("/tmp/") || path.hasPrefix("/private/tmp/"),
@@ -366,6 +369,10 @@ final class IslandController {
         let modifiers = e.modifierFlags.intersection([.command, .option, .control, .shift])
         if modifiers == .command, chars == "f", model.screen == .list, model.planReader == nil, model.listRoute != .search {
             model.startSearch()
+            return true
+        }
+        if modifiers == .command, chars == "u" { // ⌘U : show or hide usage
+            model.usageShown.toggle()
             return true
         }
         if cmd, chars == "[", model.canGoBack { // ⌘[ : back to the session list

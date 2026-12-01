@@ -107,7 +107,7 @@ pub fn find_codex() -> Option<PathBuf> {
 }
 
 /// One request to a throwaway stdio `codex app-server` for `codex_home`.
-fn app_server_call(codex: &Path, codex_home: &Path, method: &str, params: Value) -> Result<Value, String> {
+pub(crate) fn app_server_call(codex: &Path, codex_home: &Path, method: &str, params: Value) -> Result<Value, String> {
     let mut child = Command::new(codex)
         .arg("app-server")
         .env("CODEX_HOME", codex_home)
