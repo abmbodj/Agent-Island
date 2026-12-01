@@ -36,7 +36,7 @@ Mote, a small soot sprite, lives in the island. It is the one exception to "no m
 ## Design Principles
 
 - **Earn every glance.** Nothing changes visually unless it helps decide what to do next. Five busy agents look like five quiet dots.
-- **Color means something.** Amber only for "needs you", green only for "done". Everything routine is neutral, and every color is paired with a shape.
+- **Color means something.** Amber only for "needs you", green only for "done". The one exception is diff line counts (+N −N), in their own quieter green and red. Everything routine is neutral, and every color is paired with a shape.
 - **Never take the keyboard.** The overlay never steals focus unless summoned; clicks work without focus. The composer is the one control that asks for it, and only when you click it.
 - **Honest state.** Show only what hooks actually reported. No estimates, no guessed progress; stale is labelled stale.
 - **Leave no trace.** Local only, consented config changes shown as diffs, byte-exact uninstall.

@@ -77,7 +77,7 @@ A soot sprite that lives in the island. Drawn in code as Core Animation layers (
 - Do keep the collapsed island quiet when nothing needs the user: the only addition is Mote's 28pt pocket on the left wing, there whenever sessions exist, and its posture. No new color, count or badge.
 - Do pair every state color with a glyph (dot, check, ring, exclamation).
 - Do use spring motion ~200–300 ms, critically damped for routine changes; cross-fade under Reduce Motion.
-- Don't use amber or green for anything except their one meaning; usage ≥90% is bold, not amber.
+- Don't use amber or green for anything except their one meaning; usage ≥90% is bold, not amber. Diff line counts (+N −N) are the exception: `diffAdded` oklch(0.76 0.12 150) and `diffRemoved` oklch(0.70 0.15 25), quieter than the status green and always beside their + and − signs.
 - Do identify agents by their official marks: the Claude spark in brand clay (#D97757, the only non-signal hue, used nowhere else) and the Codex knot in off-white. In rows the state glyph sits on the mark as a corner badge.
 - Do use Claude Code's own Ultracode violet (#d0b4ff) only on the composer's model chip while Ultracode is on: a static tinted fill and hairline with its sparkle icon. It marks a mode the user chose, never a status, so it appears nowhere else.
 - Don't add cards inside cards, metric tiles, gradients, or glow.
