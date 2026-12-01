@@ -108,8 +108,9 @@ final class IslandController {
         chatSink = model.$chat.map { $0 != nil }.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { if self?.expanded == true { self?.render(animated: true) } }
         }
-        accessSink = model.$accessPrompt.map { $0 != nil }.removeDuplicates().sink { [weak self] on in
-            self?.panel.level = on ? .normal : .statusBar // system prompts sit above normal windows
+        // System prompts and our own file choosers sit above normal windows, so the island steps down for them.
+        accessSink = model.$accessPrompt.combineLatest(model.$choosingFile).map { $0 != nil || $1 }.removeDuplicates().sink { [weak self] on in
+            self?.panel.level = on ? .normal : .statusBar
         }
         model.onJump = { [weak self] s in self?.jump(s) }
         model.onSummon = { [weak self] in self?.summon() }
@@ -312,6 +313,7 @@ final class IslandController {
     }
 
     private func clickedOutside() {
+        if model.choosingFile { return } // a click while picking a file is about the file, not the island
         if model.summoned { endSummon(collapse: true); return }
         if expanded && !pointerInside {
             setExpanded(false, pinned: false)
@@ -443,7 +445,7 @@ final class IslandController {
         } else {
             openTimer?.cancel()
             // An open conversation stays until Back or a click outside; hover-out must not drop it mid-turn.
-            if expanded && !pinned && !autoOpened && !model.canGoBack {
+            if expanded && !pinned && !autoOpened && !model.canGoBack && !model.choosingFile {
                 let w = DispatchWorkItem { [weak self] in self?.setExpanded(false, pinned: false) }
                 closeTimer = w
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)

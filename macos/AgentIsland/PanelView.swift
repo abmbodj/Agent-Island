@@ -127,6 +127,8 @@ final class PanelModel: ObservableObject {
     @Published var composeError: String?
     /// The folder macOS is asking about right now; the island lowers itself so the prompt shows.
     @Published var accessPrompt: String?
+    /// A file or folder chooser of ours is open: the island lowers itself below it and stays open.
+    @Published var choosingFile = false
     /// Full Disk Access is off and the offer to turn it on hasn't been dismissed.
     @Published var needsDiskAccess = false
     var checkingAccess = false

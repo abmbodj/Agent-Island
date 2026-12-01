@@ -469,9 +469,7 @@ extension PanelModel {
         p.canChooseFiles = false
         p.directoryURL = URL(fileURLWithPath: composerDir)
         p.prompt = "Choose"
-        // The panel never activates the app; borrow focus for the dialog only.
-        NSApp.activate(ignoringOtherApps: true)
-        if p.runModal() == .OK, let u = p.url {
+        if runChooser(p), let u = p.url {
             UserDefaults.standard.set(u.path, forKey: "composerDir")
             objectWillChange.send()
         }
@@ -699,8 +697,17 @@ extension PanelModel {
         p.allowedContentTypes = [.image]
         p.allowsMultipleSelection = true
         p.prompt = "Attach"
+        if runChooser(p) { attachFiles(p.urls) }
+    }
+
+    /// Run a file chooser in front of the island. While it's open the island steps down below it and
+    /// stays open, so you come back to the composer (and your draft) when the chooser closes.
+    func runChooser(_ p: NSOpenPanel) -> Bool {
+        choosingFile = true
+        defer { choosingFile = false }
+        // The panel never activates the app; borrow focus for the dialog only.
         NSApp.activate(ignoringOtherApps: true)
-        if p.runModal() == .OK { attachFiles(p.urls) }
+        return p.runModal() == .OK
     }
 
     /// Answer the agent's open question (`nil` declines it).
