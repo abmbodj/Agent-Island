@@ -4,7 +4,7 @@ import subprocess, json, os, time
 H = os.path.expanduser("~/Library/Application Support/AgentIsland/bin/island-hook")
 FX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../fixtures/claude/")
 procs = [subprocess.Popen(["sleep", "1200"]) for _ in range(4)]
-cwds = ["/Users/ab/code/agent-island", "/Users/ab/code/payments-api", "/Users/ab/code/website", "/Users/ab/code/infra"]
+cwds = ["/Users/dev/code/agent-island", "/Users/dev/code/payments-api", "/Users/dev/code/website", "/Users/dev/code/infra"]
 def fire(name, i, patch={}):
     p = json.load(open(FX + name + ".json"))["payload"]
     p.update(session_id=f"demo-{i}", cwd=cwds[i]); p.update(patch)

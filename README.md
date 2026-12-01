@@ -77,4 +77,4 @@ scripts/release.sh 0.9.0 --dry-run    # everything except publishing
 
 ---
 
-<p align="center"><sub>Made by Abdoulaye Mbodj · © 2026</sub></p>
+<p align="center"><sub>Made by Abdoulaye Mbodj · <a href="LICENSE">MIT License</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a></sub></p>
