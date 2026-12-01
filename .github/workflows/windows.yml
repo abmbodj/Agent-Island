@@ -19,6 +19,10 @@ jobs:
             ~/.cargo/git
             core/target
           key: windows-cargo-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
+      - name: Test local IPC
+        run: cargo test -p island-ipc
+      - name: Check hook
+        run: cargo check -p island-hook
       - name: Test Rust workspace
         run: cargo test --workspace
       - name: Lint Rust workspace

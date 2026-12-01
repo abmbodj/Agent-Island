@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["island-core", "island-hook"]
+members = ["island-core", "island-hook", "island-ipc"]
 
 [profile.release]
 opt-level = "z"

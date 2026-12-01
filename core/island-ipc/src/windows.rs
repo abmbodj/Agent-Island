@@ -1,0 +1,113 @@
+//! Windows AF_UNIX sockets behind the same local-stream interface as Unix.
+use std::ffi::c_void;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+type Socket = usize;
+const INVALID_SOCKET: Socket = !0;
+
+#[repr(C)]
+struct Address {
+    family: u16,
+    path: [u8; 108],
+}
+
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    fn WSAStartup(version: u16, data: *mut c_void) -> i32;
+    fn WSAGetLastError() -> i32;
+    fn socket(af: i32, kind: i32, protocol: i32) -> Socket;
+    fn connect(socket: Socket, address: *const Address, len: i32) -> i32;
+    fn bind(socket: Socket, address: *const Address, len: i32) -> i32;
+    fn listen(socket: Socket, backlog: i32) -> i32;
+    fn accept(socket: Socket, address: *mut c_void, len: *mut i32) -> Socket;
+}
+
+fn error() -> io::Error { io::Error::from_raw_os_error(unsafe { WSAGetLastError() }) }
+
+fn new_socket() -> io::Result<OwnedSocket> {
+    static START: OnceLock<i32> = OnceLock::new();
+    let status = *START.get_or_init(|| {
+        // WSADATA fits in this aligned buffer on supported Windows architectures.
+        let mut data = [0u64; 64];
+        unsafe { WSAStartup(0x0202, data.as_mut_ptr().cast()) }
+    });
+    if status != 0 { return Err(io::Error::from_raw_os_error(status)); }
+    let raw = unsafe { socket(1, 1, 0) }; // AF_UNIX, SOCK_STREAM
+    if raw == INVALID_SOCKET { return Err(error()); }
+    Ok(unsafe { OwnedSocket::from_raw_socket(raw as _) })
+}
+
+fn address(path: &Path) -> io::Result<Address> {
+    let value = path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "socket path is not Unicode"))?.as_bytes();
+    if value.contains(&0) || value.len() >= 108 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket path is invalid or too long"));
+    }
+    let mut address = Address { family: 1, path: [0; 108] };
+    address.path[..value.len()].copy_from_slice(value);
+    Ok(address)
+}
+
+pub struct Stream(TcpStream);
+
+impl Stream {
+    pub fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
+        let address = address(path.as_ref())?;
+        let socket = new_socket()?;
+        if unsafe { connect(socket.as_raw_socket() as _, &address, std::mem::size_of::<Address>() as i32) } != 0 {
+            return Err(error());
+        }
+        Ok(Self(TcpStream::from(socket)))
+    }
+
+    pub fn try_clone(&self) -> io::Result<Self> { self.0.try_clone().map(Self) }
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> { self.0.set_read_timeout(timeout) }
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> { self.0.set_write_timeout(timeout) }
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> { self.0.shutdown(how) }
+}
+
+impl Read for &Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { (&self.0).read(buf) }
+}
+impl Write for &Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { (&self.0).write(buf) }
+    fn flush(&mut self) -> io::Result<()> { (&self.0).flush() }
+}
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { (&*self).read(buf) }
+}
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { (&*self).write(buf) }
+    fn flush(&mut self) -> io::Result<()> { (&*self).flush() }
+}
+
+pub struct Listener(OwnedSocket);
+
+impl Listener {
+    pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
+        let address = address(path.as_ref())?;
+        let socket = new_socket()?;
+        let raw = socket.as_raw_socket() as _;
+        if unsafe { bind(raw, &address, std::mem::size_of::<Address>() as i32) } != 0 { return Err(error()); }
+        if unsafe { listen(raw, 128) } != 0 { return Err(error()); }
+        Ok(Self(socket))
+    }
+
+    pub fn incoming(&self) -> Incoming<'_> { Incoming(self) }
+}
+
+pub struct Incoming<'a>(&'a Listener);
+
+impl Iterator for Incoming<'_> {
+    type Item = io::Result<Stream>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let raw = unsafe { accept(self.0.0.as_raw_socket() as _, std::ptr::null_mut(), std::ptr::null_mut()) };
+        Some(if raw == INVALID_SOCKET { Err(error()) } else {
+            Ok(Stream(unsafe { TcpStream::from_raw_socket(raw as _) }))
+        })
+    }
+}

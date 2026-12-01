@@ -103,6 +103,7 @@ dependencies = [
 name = "island-core"
 version = "0.9.0"
 dependencies = [
+ "island-ipc",
  "libc",
  "serde",
  "serde_json",
@@ -115,9 +116,14 @@ name = "island-hook"
 version = "0.9.0"
 dependencies = [
  "island-core",
+ "island-ipc",
  "libc",
  "serde_json",
 ]
+
+[[package]]
+name = "island-ipc"
+version = "0.9.0"
 
 [[package]]
 name = "itoa"

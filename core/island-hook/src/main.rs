@@ -4,8 +4,8 @@
 //! running (or anything goes wrong) it prints nothing and exits 0.
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use island_ipc::Stream as UnixStream;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -15,11 +15,7 @@ const ENV_KEYS: &[&str] = &[
     "CLAUDE_CODE_HOST_SESSION_ID",
 ];
 
-fn socket_path() -> PathBuf {
-    std::env::var_os("ISLAND_SOCKET").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/AgentIsland/island.sock")
-    })
-}
+mod platform;
 
 fn codex_rollout_home(payload: Option<&Value>) -> Option<&Path> {
     let path = Path::new(payload?["transcript_path"].as_str()?);
@@ -87,7 +83,7 @@ fn process_chain() -> (Vec<Value>, Option<String>) {
 }
 
 fn send(msg: &Value, wait_for_reply: Option<Option<Duration>>) -> Option<String> {
-    let mut s = UnixStream::connect(socket_path()).ok()?;
+    let mut s = UnixStream::connect(platform::socket_path()?).ok()?;
     s.set_write_timeout(Some(Duration::from_millis(200))).ok()?;
     s.write_all(format!("{msg}\n").as_bytes()).ok()?;
     let read_timeout = wait_for_reply?;
