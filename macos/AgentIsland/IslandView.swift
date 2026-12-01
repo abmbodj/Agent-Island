@@ -17,7 +17,14 @@ final class IslandView: NSView {
     let hosting: FirstMouseHostingView<PanelView>
     private let contentClip = NSView()
     private let contentMask = CAShapeLayer()
-    private lazy var motion = IslandMotion(fill: fill, mask: contentMask)
+    /// Mote lives inside the silhouette: clipped by it, so the island's edges hide and reveal it.
+    let sprite = Sprite()
+    private let spriteClip = CALayer()
+    private let spriteMask = CAShapeLayer()
+    private lazy var motion = IslandMotion(fill: fill, masks: [contentMask, spriteMask])
+    static var spriteOn: Bool { UserDefaults.standard.object(forKey: "sprite") as? Bool ?? true }
+    /// Mote's room on the left wing, beside the notch.
+    static let pocket: CGFloat = 28
     /// Conservative active-flight bounds, used until the current CA animation actually finishes.
     var motionRect: CGRect {
         guard motion.isAnimating else { return islandRect }
@@ -72,6 +79,9 @@ final class IslandView: NSView {
         fill.fillColor = Theme.notchBlack.cgColor
         shapeView.layer?.addSublayer(fill)
         shapeView.layer?.addSublayer(pill)
+        spriteClip.mask = spriteMask
+        spriteClip.addSublayer(sprite.layer)
+        shapeView.layer?.addSublayer(spriteClip)
         addSubview(shapeView)
         self.shapeView = shapeView
 
@@ -116,6 +126,8 @@ final class IslandView: NSView {
         shapeView.frame = CGRect(origin: .zero, size: envelope)
         contentClip.frame = CGRect(origin: .zero, size: envelope)
         contentMask.frame = CGRect(origin: .zero, size: envelope)
+        spriteClip.frame = CGRect(origin: .zero, size: envelope)
+        spriteMask.frame = CGRect(origin: .zero, size: envelope)
     }
 
     override func updateTrackingAreas() {
@@ -159,12 +171,18 @@ final class IslandView: NSView {
             right = pad * 2 + CGFloat(shown.count) * dot + CGFloat(shown.count - 1) * gap
             if extra > 0 { right += gap + 7 + Self.countWidth(extra) }
         }
-        let left: CGFloat = attention > 0 ? pad * 2 + dot + 4 + Self.countWidth(attention) : 0
+        let spriteOn = Self.spriteOn
+        let pocket: CGFloat = spriteOn && !sessions.isEmpty && visible ? Self.pocket : 0
+        let left: CGFloat = pocket + (attention > 0 ? (pocket > 0 ? 0 : pad) + dot + 4 + Self.countWidth(attention) + pad : 0)
         let (cl, cr): (CGFloat, CGFloat) = hasNotch ? (notchL - left, notchR + right) : (mid - (left + right) / 2, mid + (left + right) / 2)
 
         // Target silhouette.
         let shape: IslandShape
-        let hidden = !self.expanded && sessions.isEmpty
+        let hidden = !self.expanded && sessions.isEmpty && pocket == 0
+        let band = H - notchHeight / 2
+        // Tucked inside the hardware notch, which has no pixels, or above the top edge without one.
+        let tucked = hasNotch ? CGPoint(x: notchL + 14, y: band) : CGPoint(x: mid, y: H + 16)
+        let seat: CGPoint
         if self.expanded {
             let w = min(panelWidth, envelope.width - (hasNotch ? 2 * ear : 0))
             let measured = model.contentHeight > 0 ? model.contentHeight : hosting.fittingSize.height
@@ -173,14 +191,18 @@ final class IslandView: NSView {
             islandRect = rect.insetBy(dx: hasNotch ? -ear : 0, dy: 0)
             hosting.frame = CGRect(x: rect.minX, y: rect.minY - 2000 + contentH, width: w, height: 2000)
             shape = islandShape(x0: rect.minX, x1: rect.maxX, bottom: rect.minY, radius: Radius.island)
-        } else if sessions.isEmpty {
+            // The open panel's top band beside the notch is empty: Mote rides the left shoulder.
+            seat = CGPoint(x: rect.minX + Self.pocket / 2 + 6, y: band)
+        } else if hidden {
             // Invisible: the hardware notch alone (still hoverable on notched displays).
             islandRect = hasNotch ? CGRect(x: notchL, y: H - notchHeight, width: notchWidth, height: notchHeight) : .zero
             // Notch-sized but hidden, so opening grows out of the notch instead of popping in.
             shape = islandShape(x0: hasNotch ? notchL : mid - 1, x1: hasNotch ? notchR : mid + 1, bottom: H - notchHeight, radius: min(10, notchHeight / 3))
+            seat = tucked
         } else {
             islandRect = CGRect(x: cl - (hasNotch ? ear : 0), y: H - notchHeight, width: cr - cl + (hasNotch ? 2 * ear : 0), height: notchHeight)
             shape = islandShape(x0: cl, x1: cr, bottom: H - notchHeight, radius: min(10, notchHeight / 3))
+            seat = CGPoint(x: cl + pocket / 2, y: band)
         }
 
         CATransaction.begin()
@@ -188,7 +210,13 @@ final class IslandView: NSView {
         motion.set(shape, in: envelope, animated: animate)
         fade(fill, to: hidden ? 0 : 1, duration: animate ? Motion.reducedDuration : (Theme.reduceMotion && animated ? Motion.reducedDuration : 0),
              delay: animate && hidden && motion.isAnimating ? IslandTrajectory.duration - Motion.reducedDuration : 0)
-        layoutPill(shown: shown, extra: extra, attention: attention, leftEdge: cl, notchR: notchR, H: H)
+        layoutPill(shown: shown, extra: extra, attention: attention, leftEdge: cl, notchR: notchR, H: H, pocket: pocket)
+        // Switched off, Mote goes back into the notch and the closing wing hides it.
+        if spriteOn {
+            renderSprite(seat: seat, sessions: sessions, attention: attention, animated: animated)
+        } else {
+            sprite.place(tucked, animated: animated)
+        }
 
         // Keep content clipped by the same moving silhouette on both opening and closing.
         // Reversals start at the presentation values, never at a hard-coded entrance offset.
@@ -226,7 +254,20 @@ final class IslandView: NSView {
         setAccessibilityLabel(Self.describe(sessions, attention: attention))
     }
 
-    private func layoutPill(shown: [SessionInfo], extra: Int, attention: Int, leftEdge: CGFloat, notchR: CGFloat, H: CGFloat) {
+    private func renderSprite(seat: CGPoint, sessions: [SessionInfo], attention: Int, animated: Bool) {
+        // Small displays get a smaller Mote, so its hair never touches the band's edges.
+        let scale = min(1, (notchHeight - (hasNotch ? 6 : 8)) / 24)
+        sprite.layer.transform = CATransform3DMakeScale(scale, scale, 1)
+        sprite.place(seat, animated: animated)
+        let mood = SpriteMood(SpriteSignals(
+            attention: attention,
+            error: sessions.contains { $0.state == .error },
+            working: sessions.contains { $0.state == .working },
+            composing: expanded && (model.screen == .compose || model.chat != nil)))
+        sprite.setPose(mood.pose(open: expanded), animated: animated)
+    }
+
+    private func layoutPill(shown: [SessionInfo], extra: Int, attention: Int, leftEdge: CGFloat, notchR: CGFloat, H: CGFloat, pocket: CGFloat) {
         let y = H - notchHeight
         let ids = Set(shown.map(\.key))
         for (id, l) in dots where !ids.contains(id) {
@@ -234,7 +275,7 @@ final class IslandView: NSView {
             dots[id] = nil
             styled[id] = nil
         }
-        let left = attention > 0 ? pad * 2 + dot + 4 + Self.countWidth(attention) : 0
+        let left = pocket + (attention > 0 ? (pocket > 0 ? 0 : pad) + dot + 4 + Self.countWidth(attention) + pad : 0)
         var x = (hasNotch ? notchR : leftEdge + left) + pad
         for s in shown {
             let l = dots[s.key] ?? {
@@ -256,7 +297,7 @@ final class IslandView: NSView {
         overflow.frame = CGRect(x: x + 1, y: y + (notchHeight - 14) / 2, width: 40, height: 14)
         attentionDot.isHidden = attention == 0
         attentionCount.isHidden = attention == 0
-        let ax = leftEdge + pad
+        let ax = leftEdge + (pocket > 0 ? pocket : pad)
         attentionDot.frame = CGRect(x: ax, y: y + (notchHeight - dot) / 2, width: dot, height: dot)
         attentionCount.string = "\(attention)"
         attentionCount.frame = CGRect(x: ax + dot + 4, y: y + (notchHeight - 14) / 2, width: 40, height: 14)

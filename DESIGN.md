@@ -58,9 +58,23 @@ Plans appear as rendered Markdown in the conversation. Long plans use a bounded 
 
 The renderer uses system text, selectable source, and native controls. Headings, lists, task lists, tables, quotes and code convey document structure; wide code and tables scroll within the reader. No separate plan window or editable task dashboard.
 
+### Mote
+
+A soot sprite that lives in the island. Drawn in code as Core Animation layers (`Sprite.swift`): an egg of charcoal ringed with 21 uneven, slightly curling hairs and one long cowlick at the top left; two mismatched off-white eyes (the left one larger) with dark pupils and charcoal upper lids; a wire arm in `muted`, raised only to ask. Charcoal is oklch(0.31 0.008 70), so on notch black the body is a soft shape and the eyes carry it. At 1x it still reads as a fuzzy dot with two eyes.
+
+**Home.** Collapsed with sessions, it sits in a 28pt pocket on the left wing, left of the amber count. With no sessions it waits inside the hardware notch, which has no pixels, so it is truly gone. Open, it rides the panel's top-left shoulder beside the notch, where no content sits. It is clipped by the island's own silhouette, so edges hide and reveal it.
+
+**Mood** (from reported state only, strongest first). Asking: eyes wide on the amber count (or the card when open), right hand raised. Concerned (a session errored): lids tilted with the inner corners up, a slight sink. Composing: eyes on the composer. Working: eyes on the session dots, lids barely lowered. Resting: half lids. Every pose change ends in a blink.
+
+**Motion.** Its seat follows the island with the island's own critically damped motion (same ω), so it rides the edge it sits on. Its body hangs behind on an underdamped spring: that lag gives the stretch along velocity (area kept), the lean against travel, the landing squash and the settle. The eyes look where it's going a few frames ahead. While it moves its outline boils on twos (three hand-drawn variants at 12 fps), then holds. Everything is sampled once per change and played by Core Animation; reversals keep position and velocity.
+
+**Restraint.** Nothing moves between events. No reactions to keystrokes. Settings has "Show Mote"; off, the pocket goes away.
+
+`macos/Tests/SpriteFrames.swift` renders these layers offscreen with `CARenderer` at chosen times into contact sheets: the review tool for any change to Mote's motion.
+
 ## 6. Do's and Don'ts
 
-- Do keep the collapsed pill unchanged when nothing needs the user (acceptance criterion 6).
+- Do keep the collapsed island quiet when nothing needs the user: the only addition is Mote's 28pt pocket on the left wing, there whenever sessions exist, and its posture. No new color, count or badge.
 - Do pair every state color with a glyph (dot, check, ring, exclamation).
 - Do use spring motion ~200–300 ms, critically damped for routine changes; cross-fade under Reduce Motion.
 - Don't use amber or green for anything except their one meaning; usage ≥90% is bold, not amber.

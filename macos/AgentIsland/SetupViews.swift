@@ -301,6 +301,7 @@ struct SettingsView: View {
     @AppStorage("soundFinished") private var soundFinished = "Tink"
     @AppStorage("soundVolume") private var soundVolume = 0.6
     @AppStorage("openPRAfterCreate") private var openPRAfterCreate = false
+    @AppStorage("sprite") private var sprite = true
     @State private var hotKey = HotKey.shared.display
     @State private var recording = false
     @State private var recorder: Any?
@@ -327,6 +328,7 @@ struct SettingsView: View {
                 }
                 Toggle("Expand when an agent needs you", isOn: $autoExpand)
                 Toggle("Open pull requests in the browser after creating them", isOn: $openPRAfterCreate)
+                Toggle("Show Mote, the soot sprite in the island", isOn: $sprite)
             }
             Section("Keyboard") {
                 LabeledContent("Summon the island") {

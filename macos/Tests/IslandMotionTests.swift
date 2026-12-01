@@ -98,7 +98,7 @@ struct IslandMotionTests {
         }
         assert(observedMomentumPastEndpoints, "Fixture must exercise actual velocity overshoot, not only endpoint interpolation")
         let layer = CAShapeLayer(), mask = CAShapeLayer()
-        let coordinator = IslandMotion(fill: layer, mask: mask)
+        let coordinator = IslandMotion(fill: layer, masks: [mask])
         var completions = 0
         coordinator.onCompletion = { completions += 1 }
         coordinator.set(a, in: CGSize(width: 620, height: 492), animated: false)

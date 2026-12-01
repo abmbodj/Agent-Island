@@ -88,6 +88,8 @@ final class IslandController {
     private var heightSink: AnyCancellable?
     private var chatSink: AnyCancellable?
     private var accessSink: AnyCancellable?
+    private var composeSink: AnyCancellable?
+    private var spriteOn = IslandView.spriteOn
 
     /// Hover intent before the island opens: long enough that crossing the menu bar doesn't open it.
     /// A click opens it at once.
@@ -112,6 +114,9 @@ final class IslandController {
         accessSink = model.$accessPrompt.combineLatest(model.$choosingFile).map { $0 != nil || $1 }.removeDuplicates().sink { [weak self] on in
             self?.panel.level = on ? .normal : .statusBar
         }
+        composeSink = model.$composing.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { if self?.expanded == true { self?.render(animated: true) } }
+        }
         model.onJump = { [weak self] s in self?.jump(s) }
         model.onSummon = { [weak self] in self?.summon() }
         model.onCommitted = { [weak self] in
@@ -133,6 +138,11 @@ final class IslandController {
         }))
         observers.append((nc, nc.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.render(animated: false) }))
         observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.reposition() }))
+        observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.spriteOn != IslandView.spriteOn else { return }
+            self.spriteOn = IslandView.spriteOn
+            self.render(animated: true)
+        }))
 
         // The window only ever covers the visible island, so hover comes from a tracking area and
         // the rest of the screen is untouched. Only clicks elsewhere are observed (to close a pinned panel).

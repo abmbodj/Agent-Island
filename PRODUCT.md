@@ -16,11 +16,21 @@ Agent Island is a status light that lives in the MacBook notch (or a slim top-ce
 
 Calm, precise, trustworthy. A native instrument, not an app you visit. Quiet while work proceeds; unmistakable when a decision is needed; honest about what it can and cannot observe.
 
+## Character
+
+Mote, a small soot sprite, lives in the island. It is the one exception to "no mascots", chosen on purpose in December 2026: a creature that inhabits the notch makes a status light feel accompanied without adding a screen. The rules that keep it honest:
+
+- **It only shows what the core reported.** Its mood comes from session state, strongest first: needs you, then error, then the composer, then working, then resting. It never acts busy, worried or pleased on its own.
+- **It never replaces the signal.** Amber counts, dots, cards and text still carry every state; Mote adds posture, never information you'd miss without it.
+- **Stillness between events.** It moves on a reported transition or your own input, then holds still.
+- **It lives only in the island.** No other screen, window, notification or icon.
+- **It can go.** Settings turns it off and the island returns to its old shape.
+
 ## Anti-references
 
 - Dashboards: metric tiles, charts, activity feeds, anything you would "check".
 - Notification spam: toasts, badges that never clear, alerts for routine progress.
-- Decorative SaaS styling: gradients, glow, colored chrome, mascots.
+- Decorative SaaS styling: gradients, glow, colored chrome, stickers and corporate mascots.
 - The reference products' branding (Vibe Island, One): copy interaction patterns only.
 
 ## Design Principles
@@ -60,4 +70,4 @@ When a feature can't meet a budget, either shrink it until it can or record the 
 
 ## Accessibility & Inclusion
 
-Follow native macOS conventions: VoiceOver labels on every dot and card, visible keyboard focus in summoned mode, ≥4.5:1 text contrast on the dark panel, state never conveyed by color alone, and the system Reduce Motion setting replaces breathing/spring motion with static or cross-fade equivalents.
+Follow native macOS conventions: VoiceOver labels on every dot and card, visible keyboard focus in summoned mode, ≥4.5:1 text contrast on the dark panel, state never conveyed by color alone, and the system Reduce Motion setting replaces breathing/spring motion with static or cross-fade equivalents. Under Reduce Motion, Mote changes pose without travel and keeps only blinks. Mote is decorative and hidden from VoiceOver; the island's label already says what it would.
