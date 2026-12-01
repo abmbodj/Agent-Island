@@ -48,6 +48,7 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
         resume_initial_thread(child.id())
     };
     if let Err(error) = ready {
+        let _ = group.terminate(true);
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
@@ -64,22 +65,29 @@ fn resume_initial_thread(pid: u32) -> io::Result<()> {
     let mut entry = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32,
         usage: 0, thread_id: 0, owner_pid: 0, base_priority: 0, delta_priority: 0, flags: 0 };
     let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+    if !found { return Err(io::Error::last_os_error()); }
+    let mut initial = None;
     while found {
         if entry.owner_pid == pid {
-            let raw = unsafe { OpenThread(0x0002, 0, entry.thread_id) }; // THREAD_SUSPEND_RESUME
-            if raw.is_null() { return Err(io::Error::last_os_error()); }
-            let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
-            let count = unsafe { ResumeThread(thread.as_raw_handle()) };
-            return if count == 1 { Ok(()) } else if count == u32::MAX {
-                Err(io::Error::last_os_error())
-            } else {
-                Err(io::Error::other("unexpected initial thread suspend count"))
-            };
+            if initial.replace(entry.thread_id).is_some() {
+                return Err(io::Error::other("multiple threads found in suspended process"));
+            }
         }
         entry.size = std::mem::size_of::<ThreadEntry>() as u32;
         found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
     }
-    Err(io::Error::other("initial thread not found"))
+    let end = io::Error::last_os_error();
+    if end.raw_os_error() != Some(18) { return Err(end); } // ERROR_NO_MORE_FILES
+    let id = initial.ok_or_else(|| io::Error::other("initial thread not found"))?;
+    let raw = unsafe { OpenThread(0x0002, 0, id) }; // THREAD_SUSPEND_RESUME
+    if raw.is_null() { return Err(io::Error::last_os_error()); }
+    let thread = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let count = unsafe { ResumeThread(thread.as_raw_handle()) };
+    if count == 1 { Ok(()) } else if count == u32::MAX {
+        Err(io::Error::last_os_error())
+    } else {
+        Err(io::Error::other("unexpected initial thread suspend count"))
+    }
 }
 
 impl Group {

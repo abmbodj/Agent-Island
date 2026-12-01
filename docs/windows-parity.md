@@ -22,7 +22,7 @@ Status: **done** means implemented and verified as described; **partial** means 
 - [ ] **Partial — CI and artifact:** branch/PR-only Windows build, core/app tests and lint, Cargo cache, unsigned downloadable artifact; preserve macOS CI and prevent main push runs.
 - [ ] **Partial — Verification:** macOS tests and build, Windows cross-check and Windows CI; manual runtime, accessibility, idle CPU, wakeups, resident memory, startup, and package size remain unverified on Windows until measured there.
 
-Windows process handling is in progress and **unverified on Windows**: managed commands start suspended without a console window, join a Job Object, then resume. The job can terminate its members without launching another process. Unlike macOS's graceful stop signal, termination is forced. Each managed launch takes a system-wide thread snapshot to locate its initial thread; its latency and resource cost are unmeasured. Descendant cleanup and failure handling still require Windows testing.
+Windows process handling is in progress and **unverified on Windows**: managed commands start suspended without a console window, join a Job Object, then resume. The job can terminate its members without launching another process. Unlike macOS's graceful stop signal, termination is forced. Each managed launch takes a system-wide thread snapshot to locate its initial thread; its latency and resource cost are unmeasured. Launch fails safely if the snapshot shows multiple threads, but the primary thread is inferred rather than obtained directly from process creation; replace this with a creation API that retains the primary-thread handle or atomically assigns the job. Descendant cleanup and failure handling still require Windows testing.
 
 ## Ordered implementation plan
 
