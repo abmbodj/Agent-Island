@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::process;
     use std::process::Command;
