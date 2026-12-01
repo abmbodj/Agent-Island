@@ -7,6 +7,7 @@ Status: **done** means implemented and verified as described; **partial** means 
 - [ ] **Partial — Island and panel:** notch/top-center overlay, state dots and counts, auto-expand, display selection, list grouping, search, pagination and keyboard navigation. Depends on `IslandWindow.swift`, `IslandView.swift`, `SessionListView.swift`, `PanelView.swift`, core snapshots and display APIs. Windows replacement: taskbar-aware native overlay and tray icon, with monitor selection and no focus stealing except when summoned.
 - [ ] **Partial — Mote and motion:** state-driven poses, input/transition animation, opt-out and reduced motion. Depends on `Sprite.swift`, `IslandMotion.swift` and system accessibility settings. Windows replacement: native rendering, static when reduced motion is requested.
 - [ ] **Partial — Attention:** approval allow/deny, undo window, questions, multiple selections and free text. Depends on hook delivery, held replies, `Cards.swift` and `store.rs`.
+- [ ] **Partial — Pause monitoring:** tray/menu control and paused state; while paused, approvals fail open to the agent's own prompt. Depends on the core pause command and app menu.
 - [ ] **Partial — Sessions:** Claude Code and Codex hook events, terminal identity, lifecycle, stale state, titles, diff counts and session search. Depends on `island-hook`, `server.rs`, `store.rs`, process monitoring, transcript files and Git. Windows needs secure local IPC, process-exit notification and Windows Terminal identification.
 - [ ] **Partial — Conversation:** transcript history, Markdown, images, streaming, start/reply/stop/delete, agent login, model/mode/effort choices and folder picker. Depends on `chat.rs`, `options.rs`, agent executables and the chat/composer Swift views.
 - [ ] **Partial — Plans:** display, approve, reject and give feedback. Depends on `plan.rs`, chat and `PlanView.swift`.
@@ -23,13 +24,13 @@ Status: **done** means implemented and verified as described; **partial** means 
 
 ## Ordered implementation plan
 
-Keep each independently reviewable PR around 400 changed lines or less; split a stage further when needed. For each PR run core tests and macOS build before every commit, review and fix until a clean review, verify branch CI, squash merge, and reinstall merged main. Preserve existing macOS behavior.
+Keep each independently reviewable PR around 400 changed lines or less; split a stage further when needed. For each PR run core tests and macOS build before every commit, review and fix until a clean review, verify branch CI, squash merge, and reinstall merged main. Preserve existing macOS behavior. No PR merges until a real Windows job builds, tests and lints the core and Windows app, and the macOS build passes. Since neither the Windows app nor a compiling Windows core exists at baseline, prepare incremental changes without merging until this gate can run honestly; do not replace it with a no-op or mark a skipped job as a pass.
 
-1. Inventory and establish a baseline, including a Windows cross-check and branch-only CI trigger.
+1. Inventory and establish a baseline, including a Windows cross-check and branch-only CI trigger. Add the Windows job as soon as the core and app can genuinely run its required checks; hold earlier PRs until that job passes on each PR.
 2. Introduce a narrow platform boundary for paths, IPC, process lifecycle and executable discovery; port core and hook incrementally, with regression tests and no macOS behavior change.
 3. Add the Windows native shell and event-driven tray/taskbar placement, then port sessions, attention, navigation and Mote in small slices.
 4. Port conversations, plans, handoff, usage, PRs, settings and integrations in independently testable slices.
-5. Add per-user installer and removal, Windows CI and unsigned artifact; provide a manual testing guide and report all runtime gaps honestly.
+5. Add per-user installer and removal and an unsigned CI artifact; provide a manual testing guide and report all runtime gaps honestly.
 
 ## Lightweight assessment
 
