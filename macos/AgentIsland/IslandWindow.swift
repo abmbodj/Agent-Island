@@ -381,7 +381,9 @@ final class IslandController {
         }
         if e.keyCode == 53 { // Esc
             if model.searchFieldFocused, (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
-            if model.staged != nil {
+            if model.picker != nil {
+                model.picker = nil
+            } else if model.staged != nil {
                 model.undo()
             } else if model.canGoBack {
                 // Inside a chat Esc steps back, but never throws away a draft.

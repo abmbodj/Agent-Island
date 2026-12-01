@@ -132,6 +132,8 @@ final class PanelModel: ObservableObject {
     var checkingAccess = false
     /// Each agent's model menu from the core (`chatOptions`).
     @Published var options: [String: AgentOptions] = [:]
+    /// The composer's open Mode or Model tray; Esc, sending or leaving the screen closes it.
+    @Published var picker: ComposerPicker?
     /// The open conversation's choices once changed there; nil means the chat's last settings.
     @Published var replySettings: TurnSettings?
     @Published var loadingChat = false
