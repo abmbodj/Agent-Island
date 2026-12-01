@@ -1,15 +1,22 @@
 //! Process operations that differ between operating systems.
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 
-pub(crate) fn isolate(command: &mut Command) {
+pub(crate) fn spawn(command: &mut Command) -> std::io::Result<(Child, Group)> {
     command.process_group(0);
+    let child = command.spawn()?;
+    let group = Group(child.id() as i32);
+    Ok((child, group))
 }
 
-pub(crate) fn terminate(pid: i32, force: bool) {
-    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-    unsafe { libc::kill(-pid, signal) };
+pub(crate) struct Group(i32);
+
+impl Group {
+    pub(crate) fn terminate(&self, force: bool) -> std::io::Result<()> {
+        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        if unsafe { libc::kill(-self.0, signal) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
 }
 
 pub(crate) fn check_executable(path: &Path) -> Result<(), String> {

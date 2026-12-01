@@ -22,7 +22,7 @@ Status: **done** means implemented and verified as described; **partial** means 
 - [ ] **Partial — CI and artifact:** branch/PR-only Windows build, core/app tests and lint, Cargo cache, unsigned downloadable artifact; preserve macOS CI and prevent main push runs.
 - [ ] **Partial — Verification:** macOS tests and build, Windows cross-check and Windows CI; manual runtime, accessibility, idle CPU, wakeups, resident memory, startup, and package size remain unverified on Windows until measured there.
 
-Windows process handling is implemented but **unverified on Windows**: managed commands start without a console window, and stopping a turn or finishing an options probe invokes Windows `taskkill /T /F` to terminate its process tree. Unlike macOS's graceful stop signal, this force-terminates the tree and launches a short-lived system process on those actions; it adds no idle work. Windows process-tree behavior and failure handling require Windows testing.
+Windows process handling is in progress and **unverified on Windows**: managed commands start without a console window and are assigned to a Job Object, which can terminate its members without launching another process. Unlike macOS's graceful stop signal, termination is forced. There is a race between process creation and job assignment in the current implementation; a child spawned in that interval may escape the job. Closing that race and testing descendant cleanup and failure handling on Windows remain required.
 
 ## Ordered implementation plan
 

@@ -1,25 +1,45 @@
 //! Windows process isolation and process-tree termination.
+use std::ffi::c_void;
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command};
 
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub(crate) fn isolate(command: &mut Command) {
-    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
+    fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
 }
 
-pub(crate) fn terminate(pid: i32, _force: bool) {
-    // A GUI process has no console on which to send CTRL_BREAK. taskkill /T ends
-    // the tree; /F is necessary for console children without a shared console.
-    let Some(root) = std::env::var_os("SystemRoot") else { return };
-    let taskkill = Path::new(&root).join("System32").join("taskkill.exe");
-    let _ = Command::new(taskkill)
-        .args(["/PID", &(pid as u32).to_string(), "/T", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .status();
+pub(crate) struct Group(OwnedHandle);
+
+pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() { return Err(io::Error::last_os_error()); }
+    let group = Group(unsafe { OwnedHandle::from_raw_handle(job) });
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command.spawn()?;
+    if unsafe { AssignProcessToJobObject(group.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        let error = io::Error::last_os_error();
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok((child, group))
+}
+
+impl Group {
+    pub(crate) fn terminate(&self, _force: bool) -> io::Result<()> {
+        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub(crate) fn check_executable(path: &Path) -> Result<(), String> {

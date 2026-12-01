@@ -497,7 +497,7 @@ struct State {
     previous_mode: Option<String>,
     status: Status,
     error: Option<String>,
-    pid: Option<i32>,
+    process_group: Option<crate::platform::process::Group>,
     stopping: bool,
     handoff: Option<Handoff>,
     handoff_error: Option<String>,
@@ -675,7 +675,6 @@ fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<
         other => return Err(format!("Unknown agent {other}")),
     }
     c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(if agent == "claude" { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::platform::process::isolate(&mut c);
     Ok(c)
 }
 
@@ -708,7 +707,7 @@ impl Chats {
             cwd: cwd.into(),
             title,
             external,
-            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, pid: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, question: None, approval: None, executing_plan: false, retry: None, history: None }),
+            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, process_group: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, question: None, approval: None, executing_plan: false, retry: None, history: None }),
         });
         chat
     }
@@ -886,8 +885,8 @@ impl Chats {
                 g.stopping = true; // also covers a Stop that lands before the process is spawned
                 g.approval = None;
                 g.question = None;
-                if let Some(pid) = g.pid {
-                    crate::platform::process::terminate(pid, false);
+                if let Some(Err(error)) = g.process_group.as_ref().map(|group| group.terminate(false)) {
+                    g.error = Some(format!("Could not stop the agent: {error}"));
                 }
             }
         }
@@ -962,20 +961,19 @@ impl Chats {
         let mut command = Command::new(&bin);
         command.args(["auth", "login"]).current_dir(&chat.cwd).env("PATH", crate::pr::search_path(&bin))
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        crate::platform::process::isolate(&mut command);
-        let child = command.spawn().map_err(|e| e.to_string())?;
+        let (child, group) = crate::platform::process::spawn(&mut command).map_err(|e| e.to_string())?;
         g.transcript.notice("Finish signing in in your browser.");
         g.status = Status::Running;
         g.stopping = false;
         g.error = None;
-        g.pid = Some(child.id() as i32);
+        g.process_group = Some(group);
         drop(g);
         let (tools, chat) = (tools.clone(), chat.clone());
         std::thread::spawn(move || {
             let mut child = child;
             let ok = child.wait().is_ok_and(|s| s.success());
             let mut g = chat.lock();
-            g.pid = None;
+            g.process_group = None;
             g.status = Status::Idle;
             if g.stopping || !ok { g.transcript.signed_out("Sign-in didn't finish. Try again."); return }
             let Some(r) = g.retry.take() else { g.transcript.notice("Signed in."); return };
@@ -1046,9 +1044,9 @@ impl Chats {
             if decision.is_some_and(|(_, a, _)| a == "implement") && settings.mode.is_none() {
                 c.args(["--permission-mode", "default"]);
             }
-            c.spawn().map_err(|e| e.to_string())
+            crate::platform::process::spawn(&mut c).map_err(|e| e.to_string())
         });
-        let mut child = match spawned {
+        let (mut child, group) = match spawned {
             Ok(c) => c,
             Err(e) => {
                 let mut g = chat.lock();
@@ -1063,10 +1061,12 @@ impl Chats {
         };
         {
             let mut g = chat.lock();
-            g.pid = Some(child.id() as i32);
             if g.stopping {
-                crate::platform::process::terminate(child.id() as i32, false);
+                if let Err(error) = group.terminate(false) {
+                    g.error = Some(format!("Could not stop the agent: {error}"));
+                }
             }
+            g.process_group = Some(group);
         }
         let (out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let mut stdin = child.stdin.take();
@@ -1111,7 +1111,7 @@ impl Chats {
             let stderr = stderr.join().unwrap_or_default();
             let mut g = chat.lock();
             if let Some(h) = g.history.as_mut() { h.offset = std::fs::metadata(&h.path).map_or(h.offset, |m| m.len()) }
-            g.pid = None;
+            g.process_group = None;
             g.stdin = None;
             g.question = None;
             g.approval = None;

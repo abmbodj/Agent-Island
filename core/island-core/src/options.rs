@@ -148,15 +148,19 @@ fn run<T: Send + 'static>(tools: &Tools, agent: &str, args: &[&str], timeout: Du
         // Inherited from a Claude Code session (the island started from one): bare mode skips the CLI's sign-in.
         .env_remove("CLAUDE_CODE_SIMPLE").env_remove("CLAUDECODE")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    crate::platform::process::isolate(&mut command);
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let pid = child.id() as i32;
+    let (mut child, group) = crate::platform::process::spawn(&mut command).map_err(|e| e.to_string())?;
     let (out, input) = (BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let _ = tx.send(read(out, input)); });
     let r = rx.recv_timeout(timeout).unwrap_or_else(|_| Err(format!("{agent} took too long to answer.")));
-    // Not reaped yet, so the pid can't have been reused.
-    crate::platform::process::terminate(pid, true);
+    // Fall back to the direct child if the platform cannot terminate the group.
+    if let Err(group_error) = group.terminate(true) {
+        if let Err(child_error) = child.kill() {
+            if !child.try_wait().is_ok_and(|status| status.is_some()) {
+                return Err(format!("Could not stop {agent}: {group_error}; {child_error}"));
+            }
+        }
+    }
     let _ = child.wait();
     r
 }
