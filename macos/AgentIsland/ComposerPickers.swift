@@ -201,9 +201,8 @@ private struct ModelPanel: View {
             ForEach(latest) { row($0) }
             if !older.isEmpty {
                 olderToggle
-                if showOlder || older.contains(where: { $0.id == controls.settings.model }) {
-                    ForEach(older) { row($0) }
-                }
+                // Folded, only a chosen older model stays in view, so the current pick is never hidden.
+                ForEach(showOlder ? older : older.filter { $0.id == controls.settings.model }) { row($0) }
             }
             if controls.models.isEmpty {
                 Text(controls.options?.loading == true ? "Asking \(Fmt.agentName(controls.agent)) for its models…"
@@ -243,7 +242,7 @@ private struct ModelPanel: View {
     private var olderToggle: some View {
         Button { showOlder.toggle() } label: {
             HStack(spacing: Space.xs) {
-                Text("Older models").font(TextStyle.label)
+                Text(showOlder ? "Older models" : "Older models (\(older.count))").font(TextStyle.label)
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
                     .rotationEffect(.degrees(showOlder ? 90 : 0))
                 Spacer(minLength: 0)
