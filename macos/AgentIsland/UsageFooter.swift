@@ -8,6 +8,9 @@ struct UsageFooter: View {
     let now: Date
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hover = false
+    /// Set when usage is revealed here, so its meters fill in. A footer that mounts with usage already
+    /// showing (a screen change) draws them settled: the fill marks a reveal, not navigation.
+    @State private var revealed = false
 
     private func usage(_ agent: String) -> AgentUsage? {
         agent == "claude" ? model.snapshot.usage.claude : model.snapshot.usage.codex
@@ -15,7 +18,7 @@ struct UsageFooter: View {
 
     /// An agent that isn't installed or signed in, with no numbers from anywhere, stays out of the way.
     private var agents: [String] {
-        ["claude", "codex"].filter { model.usageProblems[$0] != "" || usage($0) != nil }
+        PanelModel.usageAgents.filter { model.usageNotes[$0] != .absent || usage($0) != nil }
     }
 
     var body: some View {
@@ -23,23 +26,28 @@ struct UsageFooter: View {
             toggle
             if model.usageShown {
                 VStack(spacing: Space.s) {
-                    ForEach(agents, id: \.self) { agent in
+                    ForEach(Array(agents.enumerated()), id: \.element) { index, agent in
                         UsageRow(
                             agent: agent,
                             usage: usage(agent),
-                            problem: model.usageProblems[agent],
+                            note: model.usageNotes[agent],
                             checking: model.usageChecking.contains(agent),
-                            now: now
+                            now: now,
+                            order: index,
+                            revealed: revealed
                         )
+                        .transition(.opacity)
                     }
                 }
-                .transition(.opacity)
+                .transition(.lid(reduceMotion: reduceMotion))
             }
         }
         .padding(.horizontal, Space.gutter)
         .padding(.top, Space.s)
         .overlay(alignment: .top) { Hairline().padding(.horizontal, Space.gutter) }
-        .animation(Motion.feedback(reduceMotion: reduceMotion), value: model.usageShown)
+        .animation(Motion.detail(reduceMotion: reduceMotion) ?? Motion.feedback(reduceMotion: true), value: model.usageShown)
+        .animation(Motion.feedback(reduceMotion: reduceMotion), value: agents)
+        .onChange(of: model.usageShown) { _, shown in revealed = shown }
         // One reading on reveal, then a minute apart; nothing while folded away or collapsed.
         .task(id: model.usageShown && model.isOpen) {
             guard model.usageShown && model.isOpen else { return }
@@ -53,17 +61,22 @@ struct UsageFooter: View {
     private var toggle: some View {
         Button { model.usageShown.toggle() } label: {
             HStack(spacing: Space.xs) {
+                // The eye blinks shut (or open) as the meters fold away (or open).
                 Image(systemName: model.usageShown ? "eye.slash" : "eye")
                     .font(.system(size: 10, weight: .medium))
                     .frame(width: 14)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace.downUp))
                 Text("Usage").font(TextStyle.meta)
                 if model.usageShown && !model.usageChecking.isEmpty {
                     ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 12, height: 12)
+                        .transition(.opacity)
                 }
                 Spacer(minLength: Space.s)
                 if hover { KeyHint("⌘U") }
             }
             .foregroundStyle(hover ? ink : secondary)
+            .animation(Motion.feedback(reduceMotion: reduceMotion), value: hover)
+            .animation(Motion.feedback(reduceMotion: reduceMotion), value: model.usageChecking.isEmpty)
             .frame(height: 20)
             .contentShape(Rectangle())
         }
@@ -79,9 +92,21 @@ private struct UsageRow: View {
     let agent: String
     let usage: AgentUsage?
     /// Why the last read gave nothing, shown only when there are no numbers to show instead.
-    let problem: String?
+    let note: UsageNote?
     let checking: Bool
     let now: Date
+    /// Position in the list; later rows' meters fill a beat after earlier ones.
+    let order: Int
+    /// Usage was just revealed, so the meters fill in.
+    let revealed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The row first showed a message; numbers that replace it fill in too.
+    @State private var waited = false
+
+    private var message: String {
+        if case .problem(let text) = note { return text }
+        return checking ? "Checking…" : "No limits yet"
+    }
 
     /// Older than 15 minutes is labelled stale rather than presented as current.
     private var stale: String? {
@@ -98,17 +123,24 @@ private struct UsageRow: View {
             .frame(width: 100, alignment: .leading)
             .help(stale ?? "Usage left in each limit window")
             if let windows = usage?.windows, !windows.isEmpty {
-                ForEach(windows, id: \.label) { w in
-                    Meter(window: w, now: now, stale: stale != nil)
+                ForEach(Array(windows.enumerated()), id: \.element.label) { index, w in
+                    Meter(window: w, now: now, stale: stale != nil, fillIn: revealed || waited, delay: Double(order * 2 + index) * 0.04)
                 }
+                .transition(.opacity)
             } else {
-                Text(problem ?? (checking ? "Checking…" : "No limits yet"))
+                Text(message)
                     .font(TextStyle.meta).foregroundStyle(secondary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentTransition(.opacity)
+                    .transition(.opacity)
             }
         }
         .frame(minHeight: 24)
+        // "Checking…" gives way to the numbers with a crossfade, not a jump.
+        .animation(Motion.feedback(reduceMotion: reduceMotion), value: usage?.windows.isEmpty ?? true)
+        .animation(Motion.feedback(reduceMotion: reduceMotion), value: message)
+        .onAppear { waited = usage?.windows.isEmpty ?? true }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(Fmt.agentName(agent)) usage")
     }
@@ -119,9 +151,22 @@ private struct Meter: View {
     let now: Date
     /// Older than 15 minutes: the reset time is replaced by "stale" rather than presented as current.
     let stale: Bool
+    /// Grow the fill from empty on appearing; otherwise it's drawn settled.
+    let fillIn: Bool
+    /// How long after appearing the fill starts, so a row's meters fill left to right.
+    let delay: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The fill grows from empty when the meter appears, then follows the value.
+    @State private var filled: Bool
+
+    init(window: LimitWindow, now: Date, stale: Bool, fillIn: Bool, delay: Double) {
+        (self.window, self.now, self.stale, self.fillIn, self.delay) = (window, now, stale, fillIn, delay)
+        // A settled meter starts full, so it never draws a frame at empty.
+        _filled = State(initialValue: !fillIn)
+    }
 
     private var left: Double { min(100, max(0, 100 - window.usedPercent)) }
+    private var shownLeft: Double { filled ? left : 0 }
     private var low: Bool { left <= 10 }
 
     static func name(_ label: String) -> String {
@@ -148,19 +193,24 @@ private struct Meter: View {
                         GeometryReader { g in
                             Capsule()
                                 .fill(ink.opacity(low ? 1 : 0.85))
-                                .frame(width: g.size.width * left / 100)
+                                .frame(width: g.size.width * shownLeft / 100)
                         }
                     }
-                Text("\(Int(left.rounded()))%")
+                Text("\(Int(shownLeft.rounded()))%")
                     .font(.system(size: 11, weight: low ? .bold : .medium).monospacedDigit())
                     .foregroundStyle(ink)
-                    .contentTransition(.numericText(value: left))
+                    .contentTransition(.numericText(value: shownLeft))
                     .frame(minWidth: 30, alignment: .trailing)
             }
         }
         .frame(maxWidth: .infinity)
         // Only a changed value moves the fill; the once-a-second clock re-render does not.
         .animation(Motion.detail(reduceMotion: reduceMotion), value: left)
+        .onAppear {
+            guard !filled else { return }
+            guard fillIn, let fill = Motion.fill(reduceMotion: reduceMotion) else { filled = true; return }
+            withAnimation(fill.delay(delay)) { filled = true }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(Self.name(window.label)) limit")
         .accessibilityValue("\(Int(left.rounded())) percent left" + (window.resetsAt == 0 ? ", not started" : ", resets in \(Fmt.until(window.resetsAt, now: now))") + (stale ? ", last read over 15 minutes ago" : ""))
@@ -171,45 +221,6 @@ extension PanelModel {
     func usageFooter(now: Date) -> UsageFooter {
         UsageFooter(model: self, now: now)
     }
-
-    /// Read each provider's limits now, at most once a minute, off the main thread. The core's snapshot carries
-    /// the numbers back; a provider that can't be read keeps its last numbers. Each provider waits only on
-    /// itself, so a Keychain prompt left open never holds up Codex.
-    func refreshUsage() {
-        for agent in ["claude", "codex"] where !usageChecking.contains(agent)
-            && Date().timeIntervalSince(usageReadAt[agent] ?? .distantPast) >= 55 {
-            usageChecking.insert(agent)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let problem = agent == "claude" ? Self.readClaude() : Self.readCodex()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    usageReadAt[agent] = Date()
-                    usageChecking.remove(agent)
-                    usageProblems[agent] = problem
-                }
-            }
-        }
-    }
-
-    /// nil when read; "" when Claude Code isn't signed in; otherwise the reason, for the row.
-    private static func readClaude() -> String? {
-        switch ClaudeUsage.read() {
-        case .success(let windows):
-            _ = try? CoreBridge.shared.call(["op": "setUsage", "agent": "claude", "windows": windows])
-            return nil
-        case .failure(.notSignedIn): return ""
-        case .failure(let p): return p.text
-        }
-    }
-
-    private static func readCodex() -> String? {
-        do {
-            _ = try CoreBridge.shared.call(["op": "codexUsage"])
-            return nil
-        } catch {
-            return error.localizedDescription == "Codex isn't installed" ? "" : "Couldn't reach Codex"
-        }
-    }
 }
 
 /// The footer for screens without their own clock; reset times only need minute precision.
@@ -219,5 +230,23 @@ struct LiveUsageFooter: View {
     var body: some View {
         // The new-session screen stays mounted while collapsed when nothing is running: no ticks then.
         TimelineView(.periodic(from: model.isOpen ? .now : .distantFuture, by: 30)) { ctx in model.usageFooter(now: ctx.date) }
+    }
+}
+
+/// The usage meters open like an eyelid, from their middle line outward, and close back to it.
+private struct Lid: ViewModifier {
+    let open: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .mask(Rectangle().scaleEffect(x: 1, y: open, anchor: .center))
+            .opacity(open < 0.1 ? 0 : 1)
+    }
+}
+
+extension AnyTransition {
+    /// Under Reduce Motion the lid is a plain fade.
+    static func lid(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : .modifier(active: Lid(open: 0.02), identity: Lid(open: 1))
     }
 }

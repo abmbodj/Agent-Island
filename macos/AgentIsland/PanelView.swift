@@ -104,8 +104,8 @@ final class PanelModel: ObservableObject {
     @Published var usageShown = UserDefaults.standard.bool(forKey: "usageShown") {
         didSet { UserDefaults.standard.set(usageShown, forKey: "usageShown") }
     }
-    /// Why a provider has no numbers after the last read, keyed by agent.
-    @Published var usageProblems: [String: String] = [:]
+    /// What each provider's row says instead of numbers after its last read, keyed by agent.
+    @Published var usageNotes: [String: UsageNote] = [:]
     /// Providers being read right now, and when each was last read.
     @Published var usageChecking: Set<String> = []
     var usageReadAt: [String: Date] = [:]

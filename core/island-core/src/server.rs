@@ -524,14 +524,16 @@ impl Core {
                 self.chats.open_history(s("agent"), s("cwd"), s("sessionId"), s("path")).map(|id| json!({"id": id}))
             }
             // A throwaway app-server asks Codex's servers for the account's current limits (about a second).
-            "codexUsage" => self.tools().find("codex").or_else(crate::install::find_codex).ok_or("Codex isn't installed".to_string())
-                .and_then(|codex| crate::install::app_server_call(&codex, &self.inner.home.join(".codex"), "account/rateLimits/read", json!({})))
-                .map(|r| {
-                    let mut g = self.inner.lock();
-                    g.store.codex_rate_limits(&r["rateLimits"], now_ms());
-                    self.inner.changed(&mut g);
-                    Value::Null
-                }),
+            "codexUsage" => match self.tools().find("codex").or_else(crate::install::find_codex) {
+                None => Ok(json!({"installed": false})),
+                Some(codex) => crate::install::app_server_call(&codex, &self.inner.home.join(".codex"), "account/rateLimits/read", json!({}))
+                    .map(|r| {
+                        let mut g = self.inner.lock();
+                        g.store.codex_rate_limits(&r["rateLimits"], now_ms());
+                        self.inner.changed(&mut g);
+                        json!({"installed": true})
+                    }),
+            },
             "setUsage" => serde_json::from_value::<Vec<crate::store::LimitWindow>>(req["windows"].clone())
                 .map_err(|e| e.to_string())
                 .map(|w| {
