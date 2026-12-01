@@ -180,6 +180,8 @@ final class IslandView: NSView {
         let shape: IslandShape
         let hidden = !self.expanded && sessions.isEmpty && pocket == 0
         let band = H - notchHeight / 2
+        // Tucked inside the hardware notch, which has no pixels, or above the top edge without one.
+        let tucked = hasNotch ? CGPoint(x: notchL + 14, y: band) : CGPoint(x: mid, y: H + 16)
         let seat: CGPoint
         if self.expanded {
             let w = min(panelWidth, envelope.width - (hasNotch ? 2 * ear : 0))
@@ -196,8 +198,7 @@ final class IslandView: NSView {
             islandRect = hasNotch ? CGRect(x: notchL, y: H - notchHeight, width: notchWidth, height: notchHeight) : .zero
             // Notch-sized but hidden, so opening grows out of the notch instead of popping in.
             shape = islandShape(x0: hasNotch ? notchL : mid - 1, x1: hasNotch ? notchR : mid + 1, bottom: H - notchHeight, radius: min(10, notchHeight / 3))
-            // Tucked inside the hardware notch, which has no pixels, or above the top edge without one.
-            seat = hasNotch ? CGPoint(x: notchL + 14, y: band) : CGPoint(x: mid, y: H + 16)
+            seat = tucked
         } else {
             islandRect = CGRect(x: cl - (hasNotch ? ear : 0), y: H - notchHeight, width: cr - cl + (hasNotch ? 2 * ear : 0), height: notchHeight)
             shape = islandShape(x0: cl, x1: cr, bottom: H - notchHeight, radius: min(10, notchHeight / 3))
@@ -210,9 +211,11 @@ final class IslandView: NSView {
         fade(fill, to: hidden ? 0 : 1, duration: animate ? Motion.reducedDuration : (Theme.reduceMotion && animated ? Motion.reducedDuration : 0),
              delay: animate && hidden && motion.isAnimating ? IslandTrajectory.duration - Motion.reducedDuration : 0)
         layoutPill(shown: shown, extra: extra, attention: attention, leftEdge: cl, notchR: notchR, H: H, pocket: pocket)
-        sprite.layer.isHidden = !spriteOn
+        // Switched off, Mote goes back into the notch and the closing wing hides it.
         if spriteOn {
             renderSprite(seat: seat, sessions: sessions, attention: attention, animated: animated)
+        } else {
+            sprite.place(tucked, animated: animated)
         }
 
         // Keep content clipped by the same moving silhouette on both opening and closing.

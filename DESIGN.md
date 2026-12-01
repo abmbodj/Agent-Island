@@ -60,7 +60,7 @@ The renderer uses system text, selectable source, and native controls. Headings,
 
 ### Mote
 
-A soot sprite that lives in the island. Drawn in code as Core Animation layers (`Sprite.swift`): an egg of charcoal ringed with 21 uneven, slightly curling hairs and one long cowlick at the top left; two mismatched off-white eyes (the left one larger) with dark pupils and charcoal upper lids; wire arms in `muted` that appear only when used. Charcoal is oklch(0.31 0.008 70), so on notch black the body is a soft shape and the eyes carry it. At 1x it still reads as a fuzzy dot with two eyes.
+A soot sprite that lives in the island. Drawn in code as Core Animation layers (`Sprite.swift`): an egg of charcoal ringed with 21 uneven, slightly curling hairs and one long cowlick at the top left; two mismatched off-white eyes (the left one larger) with dark pupils and charcoal upper lids; a wire arm in `muted`, raised only to ask. Charcoal is oklch(0.31 0.008 70), so on notch black the body is a soft shape and the eyes carry it. At 1x it still reads as a fuzzy dot with two eyes.
 
 **Home.** Collapsed with sessions, it sits in a 28pt pocket on the left wing, left of the amber count. With no sessions it waits inside the hardware notch, which has no pixels, so it is truly gone. Open, it rides the panel's top-left shoulder beside the notch, where no content sits. It is clipped by the island's own silhouette, so edges hide and reveal it.
 
