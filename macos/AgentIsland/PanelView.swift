@@ -386,6 +386,11 @@ final class PanelModel: ObservableObject {
     }
 
     func undo() {
+        // Undoing a typed answer gives the text back to the field instead of making you retype it.
+        if let s = staged, s.button == "other", let item = cards.first(where: { $0.item.id == s.id })?.item,
+           let q = question(of: item), let text = s.answers?[q.question] {
+            freeText = text
+        }
         staged = nil
     }
 
