@@ -172,7 +172,7 @@ final class IslandView: NSView {
             let rect = CGRect(x: mid - w / 2, y: H - notchHeight - contentH, width: w, height: notchHeight + contentH)
             islandRect = rect.insetBy(dx: hasNotch ? -ear : 0, dy: 0)
             hosting.frame = CGRect(x: rect.minX, y: rect.minY - 2000 + contentH, width: w, height: 2000)
-            shape = islandShape(x0: rect.minX, x1: rect.maxX, bottom: rect.minY, radius: 20)
+            shape = islandShape(x0: rect.minX, x1: rect.maxX, bottom: rect.minY, radius: Radius.island)
         } else if sessions.isEmpty {
             // Invisible: the hardware notch alone (still hoverable on notched displays).
             islandRect = hasNotch ? CGRect(x: notchL, y: H - notchHeight, width: notchWidth, height: notchHeight) : .zero

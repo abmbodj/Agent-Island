@@ -386,6 +386,11 @@ final class PanelModel: ObservableObject {
     }
 
     func undo() {
+        // Undoing a typed answer gives the text back to the field instead of making you retype it.
+        if let s = staged, s.button == "other", let item = cards.first(where: { $0.item.id == s.id })?.item,
+           let q = question(of: item), let text = s.answers?[q.question] {
+            freeText = text
+        }
         staged = nil
     }
 
@@ -412,13 +417,14 @@ final class PanelModel: ObservableObject {
     }
 
     func submitPicks(_ a: Attention) {
-        guard let q = question(of: a), let p = picks[a.id], !p.isEmpty else { return }
+        guard staged == nil, let q = question(of: a), let p = picks[a.id], !p.isEmpty else { return }
         record(a, q, q.options.map(\.label).filter(p.contains).joined(separator: ", "), button: "submit")
     }
 
     func submitFreeText(_ a: Attention) {
         let text = freeText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let q = question(of: a), !text.isEmpty else { return }
+        // While an answer waits out its undo window, the field keeps its text rather than dropping it.
+        guard staged == nil, let q = question(of: a), !text.isEmpty else { return }
         record(a, q, text, button: "other")
     }
 
@@ -433,7 +439,8 @@ final class PanelModel: ObservableObject {
         done[q.question] = value
         freeText = ""
         if a.questions.allSatisfy({ done[$0.question] != nil }) {
-            answered[a.id] = done
+            // The last answer stays out of `answered` until the undo window closes, so its question
+            // stays on screen with the Undo ring, and Undo brings back a card you can answer again.
             stage(a, button: button, answers: done, receipt: "Answered")
         } else {
             answered[a.id] = done

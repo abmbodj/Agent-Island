@@ -18,7 +18,15 @@ Physical scene: a developer at a MacBook, eyes on an editor in whatever light th
 
 ## 3. Typography
 
-Single sans: the system font (SF Pro / Segoe UI Variable on Windows), SF Mono for commands and file names. Small, dense sizes; hierarchy by weight and opacity rather than size jumps, because the panel is compact. `[exact sizes resolved at implementation]`
+Single sans: the system font (SF Pro / Segoe UI Variable on Windows), SF Mono for commands and file names. Small, dense sizes; hierarchy by weight and opacity rather than size jumps, because the panel is compact.
+
+The scale is `TextStyle` in `Theme.swift`, steps about 1.125 apart, nothing under 11pt: meta 11 (times, counts, footnotes; semibold for section titles and keycaps), label 12 (rows, buttons, card text), body 13 (chat prose, answer options), title 15 semibold (a card's request or question), mono 12 and 11 (commands, diffs). No uppercase tracked eyebrows.
+
+Spacing is `Space`, on a 2pt base: hair 2, xs 4, s 6, m 8, gutter 10 (the panel's inner margin), l 12, xl 16, xxl 24. Controls are 28pt high (`Metrics.control`).
+
+**Text on lifts.** `muted` passes 4.5:1 only on notch black and the 8% block lift. On raised (11%) and selected (15%) lifts, text uses `secondary` or `ink`. Shortcut hints (`KeyHint`) follow the same rule, and use black 60% on the primary button's ink fill.
+
+**Buttons.** One vocabulary (`actionSurface` in `Components.swift`): primary (ink fill, one per card), secondary (raised lift, selected on hover) and quiet (text only). Single-line fields use `fieldSurface`.
 
 ## 4. Elevation
 
