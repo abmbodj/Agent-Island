@@ -57,6 +57,35 @@ struct FileRecord {
     appended_blocks: Vec<String>,
 }
 
+impl FileRecord {
+    fn record_append(&mut self, block: String) {
+        if self.appended_blocks.is_empty() {
+            if let Some(old) = &self.appended { self.appended_blocks.push(old.clone()); }
+        }
+        self.appended_blocks.push(block.clone());
+        self.appended = Some(self.appended.take().unwrap_or_default() + &block);
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::{FileRecord, Integrations};
+
+    #[test]
+    fn legacy_append_is_retained_and_migrated_on_reinstall() {
+        let mut record: FileRecord = serde_json::from_str(r#"{"existed":true,"backup":"b","writtenSha":"s","installedAt":0,"kind":"toml-block","appended":"old"}"#).unwrap();
+        record.record_append("new".into());
+        assert_eq!(record.appended.as_deref(), Some("oldnew"));
+        assert_eq!(record.appended_blocks, ["old", "new"]);
+    }
+
+    #[test]
+    fn surgical_removal_reads_a_legacy_only_manifest() {
+        let record: FileRecord = serde_json::from_str(r#"{"existed":true,"backup":"b","writtenSha":"s","installedAt":0,"kind":"toml-block","appended":"\nours\n"}"#).unwrap();
+        assert_eq!(Integrations::surgical(&record, "before\nours\nafter", None).unwrap().as_deref(), Some("beforeafter"));
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Manifest {
     files: BTreeMap<String, FileRecord>,
@@ -332,13 +361,7 @@ impl Integrations {
             let r = m.files.get_mut(&key).unwrap();
             r.written_sha = sha(c.after.as_bytes());
             if let Some(a) = c.appended {
-                if r.appended_blocks.is_empty() {
-                    if let Some(old) = &r.appended {
-                        r.appended_blocks.push(old.clone());
-                    }
-                }
-                r.appended_blocks.push(a.clone());
-                r.appended = Some(r.appended.take().unwrap_or_default() + &a);
+                r.record_append(a);
             }
         }
         self.save_manifest(&m)
