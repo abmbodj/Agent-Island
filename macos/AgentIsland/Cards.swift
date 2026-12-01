@@ -140,6 +140,10 @@ private struct CardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showDiff = false
     @State private var showFull = false
+    /// The command's height at the card's width with no line limit, and the height it is shown at.
+    @State private var commandHeight: CGFloat = 0
+    @State private var shownHeight: CGFloat = 0
+    private var commandCut: Bool { commandHeight > shownHeight + 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.gutter) {
@@ -201,11 +205,6 @@ private struct CardView: View {
     /// Expanded, a command shows this many lines: enough for nearly every command, and still inside the panel.
     static let fullLines = 18
 
-    /// More source lines than shown, or more text than that many wrapped lines hold at the card's width.
-    static func overflows(_ text: String, lines: Int) -> Bool {
-        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count > lines || text.count > lines * 60
-    }
-
     private var approval: some View {
         VStack(alignment: .leading, spacing: Space.gutter) {
             Text(item.title).font(TextStyle.title).foregroundStyle(ink)
@@ -219,19 +218,24 @@ private struct CardView: View {
                     .lineLimit(showFull ? Self.fullLines : 3)
                     .truncationMode(.tail)
                     .textSelection(.enabled)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownHeight = $0 }
+                    .background(alignment: .topLeading) {
+                        Text(item.detail).font(TextStyle.mono).fixedSize(horizontal: false, vertical: true).hidden()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Space.m)
                     .background(RoundedRectangle(cornerRadius: Radius.control).fill(Color.white.opacity(Lift.inset)))
                     .onTapGesture { showFull.toggle() }
                     .accessibilityAction(named: showFull ? "Show less" : "Show full command") { showFull.toggle() }
-                if Self.overflows(item.detail, lines: 3) {
+                if showFull || commandCut {
                     Button(showFull ? "Show less" : "Show full command") { showFull.toggle() }
                         .buttonStyle(.plain)
                         .font(TextStyle.label)
                         .foregroundStyle(secondary)
                 }
                 // The panel never scrolls, so a very long command is cut; say so rather than hide it silently.
-                if showFull && Self.overflows(item.detail, lines: Self.fullLines) {
+                if showFull && commandCut {
                     Text("Shortened here. The full command is in the agent's terminal.")
                         .font(TextStyle.meta).foregroundStyle(muted)
                 }
@@ -291,6 +295,9 @@ private struct CardView: View {
                 HStack(spacing: Space.m) {
                     if !q.allowsOther {
                         EmptyView()
+                    } else if model.staged?.id == item.id && model.staged?.button == "other" {
+                        // A typed answer waiting out its undo window: its button shows the ring and undoes it.
+                        ResponseButton(model: model, id: "other", item: item, title: "Undo") {}
                     } else if model.summoned && q.secret {
                         SecureField("Type your answer", text: $model.freeText)
                             .fieldSurface()
