@@ -22,6 +22,8 @@ Status: **done** means implemented and verified as described; **partial** means 
 - [ ] **Partial — CI and artifact:** branch/PR-only Windows build, core/app tests and lint, Cargo cache, unsigned downloadable artifact; preserve macOS CI and prevent main push runs.
 - [ ] **Partial — Verification:** macOS tests and build, Windows cross-check and Windows CI; manual runtime, accessibility, idle CPU, wakeups, resident memory, startup, and package size remain unverified on Windows until measured there.
 
+Windows process handling is implemented but **unverified on Windows**: managed commands start without a console window, and stopping a turn or finishing an options probe invokes Windows `taskkill /T /F` to terminate its process tree. Unlike macOS's graceful stop signal, this force-terminates the tree and launches a short-lived system process on those actions; it adds no idle work. Windows process-tree behavior and failure handling require Windows testing.
+
 ## Ordered implementation plan
 
 Keep each independently reviewable PR around 400 changed lines or less; split a stage further when needed. For each PR run core tests and macOS build before every commit, review and fix until a clean review, verify branch CI, squash merge, and reinstall merged main. Preserve existing macOS behavior. No PR merges until a real Windows job builds, tests and lints the core and Windows app, and the macOS build passes. Since neither the Windows app nor a compiling Windows core exists at baseline, prepare incremental changes without merging until this gate can run honestly; do not replace it with a no-op or mark a skipped job as a pass.
