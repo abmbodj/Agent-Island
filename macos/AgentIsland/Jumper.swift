@@ -19,7 +19,7 @@ enum Jumper {
     /// `done` runs on main with a short hint when the jump fell back to something less precise.
     static func jump(_ s: SessionInfo, done: @escaping (String?) -> Void) {
         queue.async {
-            let hint = Perf.measure("jump:\(s.terminal.program)") { perform(s) }
+            let hint = Perf.measure("jump:\(s.terminal.program ?? "unknown")") { perform(s) }
             DispatchQueue.main.async { done(hint) }
         }
     }
