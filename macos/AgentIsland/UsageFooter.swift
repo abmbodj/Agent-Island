@@ -62,11 +62,9 @@ struct UsageFooter: View {
     private var toggle: some View {
         Button { model.usageShown.toggle() } label: {
             HStack(spacing: Space.xs) {
-                // The eye blinks shut (or open) as the meters fold away (or open).
-                Image(systemName: model.usageShown ? "eye.slash" : "eye")
+                BlinkingEye(shut: model.usageShown, visible: model.isOpen)
                     .font(.system(size: 10, weight: .medium))
                     .frame(width: 14)
-                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace.downUp))
                 Text("Usage").font(TextStyle.meta)
                 if model.usageShown && !model.usageChecking.isEmpty {
                     ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 12, height: 12)
@@ -250,5 +248,84 @@ extension AnyTransition {
     /// Under Reduce Motion the lid is a plain fade.
     static func lid(reduceMotion: Bool) -> AnyTransition {
         reduceMotion ? .opacity : .modifier(active: Lid(open: 0.02), identity: Lid(open: 1))
+    }
+}
+
+/// The usage toggle's eye. It blinks like an eye: the upper lid sweeps down, rests on the lower lid for an
+/// instant, then lifts a little slower than it fell. It blinks once each time the panel opens, and on every
+/// toggle, where it changes between open and slashed while shut. Nothing runs between blinks.
+private struct BlinkingEye: View {
+    /// Usage is showing, so the eye offers to hide it.
+    let shut: Bool
+    /// The panel is open. Some screens stay mounted while it's collapsed, so appearing isn't opening.
+    let visible: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drawnShut: Bool
+    /// 0 is open, 1 is closed.
+    @State private var lid: CGFloat = 0
+
+    init(shut: Bool, visible: Bool) {
+        (self.shut, self.visible) = (shut, visible)
+        _drawnShut = State(initialValue: shut)
+    }
+
+    var body: some View {
+        Image(systemName: drawnShut ? "eye.slash" : "eye")
+            .mask(Eyelid(closed: lid))
+            // The lid's edge, drawn while it's down, so the sweep reads as a lid rather than a wipe.
+            .overlay(EyelidEdge(closed: lid).stroke(lineWidth: 1.1).clipShape(Ellipse()).opacity(lid > 0.05 ? 1 : 0))
+            // After the panel's own opening motion, so the blink is seen rather than lost in it.
+            .task(id: visible) {
+                guard visible else { return }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if !Task.isCancelled { blink() }
+            }
+            .onChange(of: shut) { _, _ in blink() }
+    }
+
+    private func blink() {
+        guard !reduceMotion else { drawnShut = shut; return }
+        withAnimation(.easeIn(duration: 0.09)) { lid = 1 } completion: {
+            // Each toggle runs its own blink with its own `shut`, so the last toggle decides the eye.
+            drawnShut = shut
+            withAnimation(.easeOut(duration: 0.17).delay(0.03)) { lid = 0 }
+        }
+    }
+}
+
+/// The upper lid's edge: a curve that starts just above the eye and sags as it falls, coming to rest on the
+/// eye's lower outline, which is then all that shows (a closed eye).
+private struct EyelidEdge: Shape {
+    var closed: CGFloat
+    var animatableData: CGFloat {
+        get { closed }
+        set { closed = newValue }
+    }
+
+    func path(in r: CGRect) -> Path {
+        let y = r.minY - 1 + closed * (r.midY - r.minY + 1)
+        // A quadratic's middle sits half its control offset below the ends: at rest, just above the bottom.
+        let sag = closed * (r.height - 3)
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX - 1, y: y))
+        p.addQuadCurve(to: CGPoint(x: r.maxX + 1, y: y), control: CGPoint(x: r.midX, y: y + sag))
+        return p
+    }
+}
+
+/// What the lid leaves showing: everything below its edge.
+private struct Eyelid: Shape {
+    var closed: CGFloat
+    var animatableData: CGFloat {
+        get { closed }
+        set { closed = newValue }
+    }
+
+    func path(in r: CGRect) -> Path {
+        var p = EyelidEdge(closed: closed).path(in: r)
+        p.addLine(to: CGPoint(x: r.maxX + 1, y: r.maxY + 1))
+        p.addLine(to: CGPoint(x: r.minX - 1, y: r.maxY + 1))
+        p.closeSubpath()
+        return p
     }
 }
