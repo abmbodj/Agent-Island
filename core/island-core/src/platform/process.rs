@@ -3,7 +3,8 @@ use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::Path;
 use std::process::{Child, Command};
 
-pub(crate) fn spawn(command: &mut Command) -> std::io::Result<(Child, Group)> {
+pub(crate) fn spawn(command: &mut Command, io: super::ProcessIo) -> std::io::Result<(Child, Group)> {
+    io.apply(command);
     command.process_group(0);
     let child = command.spawn()?;
     let group = Group(child.id() as i32);

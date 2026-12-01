@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -146,9 +146,8 @@ fn run<T: Send + 'static>(tools: &Tools, agent: &str, args: &[&str], timeout: Du
     command.args(args).current_dir(std::env::temp_dir())
         .env("PATH", crate::pr::search_path(&bin))
         // Inherited from a Claude Code session (the island started from one): bare mode skips the CLI's sign-in.
-        .env_remove("CLAUDE_CODE_SIMPLE").env_remove("CLAUDECODE")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let (mut child, group) = crate::platform::process::spawn(&mut command).map_err(|e| e.to_string())?;
+        .env_remove("CLAUDE_CODE_SIMPLE").env_remove("CLAUDECODE");
+    let (mut child, group) = crate::platform::process::spawn(&mut command, crate::platform::ProcessIo::new(true, true, false)).map_err(|e| e.to_string())?;
     let (out, input) = (BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let _ = tx.send(read(out, input)); });

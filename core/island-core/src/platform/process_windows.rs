@@ -36,12 +36,13 @@ unsafe extern "system" {
 
 pub(crate) struct Group(OwnedHandle);
 
-pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Group)> {
+pub(crate) fn spawn(command: &mut Command, io: super::ProcessIo) -> io::Result<(Child, Group)> {
     let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if job.is_null() { return Err(io::Error::last_os_error()); }
     let group = Group(unsafe { OwnedHandle::from_raw_handle(job) });
     // Suspend the initial thread until the process belongs to the job, so no
     // descendant can start in the gap between creation and assignment.
+    io.apply(command);
     command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     let mut child = command.spawn()?;
     let ready = if unsafe { AssignProcessToJobObject(group.0.as_raw_handle(), child.as_raw_handle()) } == 0 {

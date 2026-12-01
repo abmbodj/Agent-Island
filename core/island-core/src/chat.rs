@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const OUTPUT_LIMIT: usize = 4_000;
@@ -674,7 +674,7 @@ fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<
         }
         other => return Err(format!("Unknown agent {other}")),
     }
-    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(if agent == "claude" { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin));
     Ok(c)
 }
 
@@ -960,9 +960,8 @@ impl Chats {
         if !g.transcript.is_signed_out() { return Err("This chat is already signed in.".into()); }
         // ponytail: output is dropped; the browser opening is the whole flow. Surface the printed URL if it ever fails to open.
         let mut command = Command::new(&bin);
-        command.args(["auth", "login"]).current_dir(&chat.cwd).env("PATH", crate::pr::search_path(&bin))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let (child, group) = crate::platform::process::spawn(&mut command).map_err(|e| e.to_string())?;
+        command.args(["auth", "login"]).current_dir(&chat.cwd).env("PATH", crate::pr::search_path(&bin));
+        let (child, group) = crate::platform::process::spawn(&mut command, crate::platform::ProcessIo::silent()).map_err(|e| e.to_string())?;
         g.transcript.notice("Finish signing in in your browser.");
         g.status = Status::Running;
         g.stopping = false;
@@ -1045,7 +1044,7 @@ impl Chats {
             if decision.is_some_and(|(_, a, _)| a == "implement") && settings.mode.is_none() {
                 c.args(["--permission-mode", "default"]);
             }
-            crate::platform::process::spawn(&mut c).map_err(|e| e.to_string())
+            crate::platform::process::spawn(&mut c, crate::platform::ProcessIo::new(chat.agent == "claude", true, true)).map_err(|e| e.to_string())
         });
         let (mut child, group) = match spawned {
             Ok(c) => c,
