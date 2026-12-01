@@ -23,7 +23,7 @@ Mote, a small soot sprite, lives in the island. It is the one exception to "no m
 - **It only shows what the core reported.** Its mood comes from session state, strongest first: needs you, then error, then the composer, then working, then resting. It never acts busy, worried or pleased on its own.
 - **It never replaces the signal.** Amber counts, dots, cards and text still carry every state; Mote adds posture, never information you'd miss without it.
 - **Stillness between events.** It moves on a reported transition or your own input, then holds still.
-- **It lives only in the island.** No other screen, window, notification or icon.
+- **It lives in the island and is the project's logo.** Since 0.9.0 it is also the app icon and the README mark (`docs/images/mote.svg`). No other screen, window or notification.
 - **It can go.** Settings turns it off and the island returns to its old shape.
 
 ## Anti-references
