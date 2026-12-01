@@ -117,6 +117,7 @@ struct AgentUsage: Decodable, Equatable {
 
 /// Amounts in the currency's minor units (cents for USD).
 struct Credits: Decodable, Equatable {
+    var observedAt: Int64
     var used: Double
     var limit: Double?
     var currency: String

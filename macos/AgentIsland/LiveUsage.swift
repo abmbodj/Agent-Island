@@ -52,7 +52,8 @@ enum ClaudeUsage {
                 if r?["installed"] as? Bool == false { return .absent }
                 if r?["signedIn"] as? Bool == false { return .signIn(bin: r?["bin"] as? String ?? "claude") }
                 // Signed in with an API key or another provider: there are no plan limits to show.
-                return r?["limits"] as? Bool == false ? .absent : nil
+                if r?["available"] as? Bool == false { return .absent }
+                return r?["limits"] as? Bool == false ? .problem("Couldn't read Claude's limits") : nil
             } catch {
                 return .problem("Couldn't reach Claude Code")
             }
@@ -60,7 +61,9 @@ enum ClaudeUsage {
     }
 
     /// Terminal runs `claude auth login`, which opens the browser sign-in. Usage is read again once it's done.
-    static func signIn(bin: String) {
+    /// Returns false when Terminal couldn't be asked to.
+    @discardableResult
+    static func signIn(bin: String) -> Bool {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("island-signin-\(UUID().uuidString)")
         let file = folder.appendingPathComponent("Sign in to Claude Code.command")
         let script = "#!/bin/sh\n/bin/rm -rf -- \(HandoffLauncher.shellQuote(folder.path))\nexec \(HandoffLauncher.shellQuote(bin)) auth login\n"
@@ -68,9 +71,13 @@ enum ClaudeUsage {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             try script.write(to: file, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
-        } catch { return }
-        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
+        } catch { return false }
+        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+            try? FileManager.default.removeItem(at: folder)
+            return false
+        }
         NSWorkspace.shared.open([file], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+        return true
     }
 }
 

@@ -272,6 +272,9 @@ pub struct AgentUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Credits {
+    /// When a live read last reported them. The status line carries them forward but can't refresh them.
+    #[serde(default)]
+    pub observed_at: Millis,
     pub used: f64,
     /// The monthly cap, when one is set.
     pub limit: Option<f64>,
@@ -936,6 +939,7 @@ impl Store {
         let x = &r["rate_limits"]["extra_usage"];
         let credits = match (x["is_enabled"].as_bool(), x["used_credits"].as_f64()) {
             (Some(true), Some(used)) if used > 0.0 => Some(Credits {
+                observed_at: now,
                 used,
                 limit: x["monthly_limit"].as_f64(),
                 currency: x["currency"].as_str().filter(|c| !c.is_empty()).unwrap_or("USD").to_string(),
@@ -965,7 +969,7 @@ impl Store {
     /// few seconds while Claude Code runs; this keeps those reports from becoming writes.
     pub fn usage_to_save(&mut self) -> Option<String> {
         let worth = |now: &Option<AgentUsage>, saved: &Option<AgentUsage>| match (now, saved) {
-            (Some(n), Some(s)) => n.windows != s.windows || n.observed_at >= s.observed_at + USAGE_RESAVE,
+            (Some(n), Some(s)) => n.windows != s.windows || n.credits != s.credits || n.observed_at >= s.observed_at + USAGE_RESAVE,
             (None, None) => false,
             _ => true,
         };

@@ -62,7 +62,10 @@ struct UsageFooter: View {
 
     /// Terminal signs Claude Code in; the next minute's read (or the next opening) picks the sign-in up.
     private func signIn(_ bin: String) {
-        ClaudeUsage.signIn(bin: bin)
+        guard ClaudeUsage.signIn(bin: bin) else {
+            model.usageNotes["claude"] = .problem("Couldn't open Terminal. Run claude auth login")
+            return
+        }
         model.usageReadAt["claude"] = nil
     }
 
@@ -123,6 +126,12 @@ private struct UsageRow: View {
         return Fmt.elapsed(usage.observedAt, now: now)
     }
 
+    /// Credits from a live read in the last 15 minutes; older ones may be from before a reset or a new month.
+    private var credits: Credits? {
+        guard let c = usage?.credits, now.timeIntervalSince1970 * 1000 - Double(c.observedAt) <= 15 * 60 * 1000 else { return nil }
+        return c
+    }
+
     /// The CLI to sign in, while the row has nothing current to show without it.
     private var signInBin: String? {
         guard case .signIn(let bin) = note, usage?.windows.isEmpty ?? true || elapsed != nil else { return nil }
@@ -132,7 +141,7 @@ private struct UsageRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             limits
-            if let credits = usage?.credits {
+            if let credits {
                 HStack(spacing: 4) {
                     Text("Credits").foregroundStyle(secondary)
                     Spacer(minLength: 4)
@@ -146,7 +155,7 @@ private struct UsageRow: View {
                 .accessibilityValue(Fmt.credits(credits))
             }
         }
-        .animation(Motion.feedback(reduceMotion: reduceMotion), value: usage?.credits)
+        .animation(Motion.feedback(reduceMotion: reduceMotion), value: credits)
     }
 
     private var limits: some View {

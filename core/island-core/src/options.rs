@@ -221,7 +221,7 @@ pub fn fetch(tools: &Tools, agent: &str, timeout: Duration) -> Result<Vec<ModelO
 /// claude.ai usage endpoint. No model is called and no session is kept. `{"account": .., "usage": ..}`.
 pub fn claude_usage(tools: &Tools) -> Result<Value, String> {
     run(tools, "claude", &["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--no-session-persistence"], QUICK.mul_f32(2.0), read_usage)
+        "--settings", "{\"disableAllHooks\":true}", "--strict-mcp-config", "--no-session-persistence"], TIMEOUT, read_usage)
 }
 
 fn read_usage(out: BufReader<ChildStdout>, mut input: ChildStdin) -> Result<Value, String> {

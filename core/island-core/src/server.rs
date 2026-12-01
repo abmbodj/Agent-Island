@@ -559,7 +559,8 @@ impl Core {
                     let mut g = self.inner.lock();
                     let limits = g.store.claude_usage(&r["usage"], now_ms());
                     self.inner.changed(&mut g);
-                    json!({"installed": true, "signedIn": signed_in, "limits": limits, "bin": bin})
+                    let available = r["usage"]["rate_limits_available"].as_bool().unwrap_or(false);
+                    json!({"installed": true, "signedIn": signed_in, "available": available, "limits": limits, "bin": bin})
                 }),
             },
             "snapshot" => Ok(serde_json::from_str(&Inner::snapshot_json(&self.inner.lock())).unwrap_or(Value::Null)),

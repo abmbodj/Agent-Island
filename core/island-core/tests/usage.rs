@@ -143,7 +143,9 @@ fn a_status_line_report_keeps_the_credits_from_the_last_live_read() {
     s.handle(&statusline(json!({"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":NOW_S + 3600}}})), NOW_S * 1000 + 5);
     let c = s.snapshot().usage.claude.unwrap();
     assert_eq!(c.windows[0].used_percent, 40.0);
-    assert_eq!(c.credits.unwrap().used, 420.0);
+    let credits = c.credits.unwrap();
+    assert_eq!(credits.used, 420.0);
+    assert_eq!(credits.observed_at, NOW_S * 1000, "only a live read refreshes credits");
 }
 
 #[test]
@@ -176,4 +178,14 @@ fn iso_timestamps_parse_with_any_offset_or_fraction() {
     for bad in ["", "tomorrow", "2026-10-11", "2026-10-11T21:20:00+2"] {
         assert_eq!(iso_millis(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn a_change_in_credits_alone_is_saved() {
+    let mut s = Store::default();
+    let spent = |used: u64| get_usage(json!({"is_enabled":true,"monthly_limit":5000,"used_credits":used}));
+    s.claude_usage(&spent(420), NOW_S * 1000);
+    assert!(s.usage_to_save().is_some());
+    s.claude_usage(&spent(980), NOW_S * 1000 + 60_000);
+    assert!(s.usage_to_save().is_some());
 }
