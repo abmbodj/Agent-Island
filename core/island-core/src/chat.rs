@@ -536,16 +536,17 @@ fn tail(g: &mut State, agent: &str) {
     let len = f.metadata().map_or(0, |m| m.len());
     // A long history opens at its recent end: reading a 100 MB file whole takes seconds, and nobody scrolls that far.
     let skipped = h.offset == 0 && len > HISTORY_WINDOW;
-    if skipped { h.offset = len - HISTORY_WINDOW }
+    // One byte before the window, so a window that starts exactly on a line keeps that line.
+    if skipped { h.offset = len - HISTORY_WINDOW - 1 }
     if len <= h.offset || f.seek(SeekFrom::Start(h.offset)).is_err() { return }
     let mut buf = Vec::new();
     if f.take(len - h.offset).read_to_end(&mut buf).is_err() { return }
     if skipped {
-        // The window starts mid-line: drop that partial line and say what isn't shown.
+        g.transcript.notice("Earlier messages aren't shown here. The full conversation is in the session's history.");
+        // Drop the line the window starts inside; with no line end yet, wait for one.
         let Some(start) = buf.iter().position(|&b| b == b'\n').map(|i| i + 1) else { return };
         h.offset += start as u64;
         buf.drain(..start);
-        g.transcript.notice("Earlier messages aren't shown here. The full conversation is in the session's history.");
     }
     let Some(end) = buf.iter().rposition(|&b| b == b'\n').map(|i| i + 1) else { return }; // a line still being written waits
     h.offset += end as u64;

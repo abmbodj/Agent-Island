@@ -176,7 +176,6 @@ struct SetupView: View {
         working = true
         error = nil
         let (ids, extensionToo, login) = (Array(selected), editorJump && !editors.isEmpty && !EditorExtension.anyInstalled, openAtLogin)
-        Updater.shared.automaticChecks = autoUpdate
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
                 _ = try CoreBridge.shared.call(["op": "applyInstall", "ids": ids])
@@ -186,7 +185,9 @@ struct SetupView: View {
             DispatchQueue.main.async {
                 working = false
                 switch result {
-                case .success: onFinish()
+                case .success:
+                    Updater.shared.automaticChecks = autoUpdate
+                    onFinish()
                 case .failure(let e): error = e.localizedDescription
                 }
             }

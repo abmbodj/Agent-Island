@@ -648,6 +648,7 @@ struct ChatView: View {
                 }
             }
             .animation(Motion.feedback(reduceMotion: reduceMotion), value: follow)
+            .onChange(of: follow) { _, following in model.followingLatest = following }
             .animation(nil, value: reduceMotion)
         }
     }

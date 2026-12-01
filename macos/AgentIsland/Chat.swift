@@ -358,9 +358,12 @@ extension PanelModel {
     }
 
     /// Pull the model menus; the core refetches in the background when asked and an hour has passed.
+    private static let optionsQueue = DispatchQueue(label: "island.options", qos: .userInitiated)
+
     /// The model menus come from the core off the main thread, so opening a chat or the composer never waits on them.
     func loadOptions(refresh: Bool) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        // One serial queue, so replies land in the order they were asked for.
+        Self.optionsQueue.async { [weak self] in
             let o = try? CoreBridge.shared.call(["op": "chatOptions", "refresh": refresh], as: [String: AgentOptions].self)
             DispatchQueue.main.async {
                 guard let self, let o else { return }
@@ -468,6 +471,7 @@ extension PanelModel {
             guard isOpen, chat == nil, let c = Perf.measure("resolve-chat", resolve) else { return }
             entries = []
             shownEntries = Self.entryPage
+            followingLatest = true
             plans = []
             planReader = nil
             planFeedback = ""
@@ -737,9 +741,11 @@ extension PanelModel {
         if rev == 0 && entries.isEmpty {
             if !t.entries.isEmpty { entries = t.entries }
         } else {
+            let before = entries.count
             for e in t.entries {
                 if e.index < entries.count { entries[e.index] = e } else { entries.append(e) }
             }
+            if !followingLatest && entries.count > shownEntries { shownEntries += entries.count - before }
         }
         rev = t.rev
         if chatStatus != t.status { chatStatus = t.status }
