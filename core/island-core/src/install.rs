@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,7 +127,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 /// The user's `codex` CLI, or the one bundled in the Codex desktop app.
 #[cfg(all(test, windows))]
 mod windows_codex_discovery_tests {
-    use super::find_codex_in;
+    use super::{app_server_call, find_codex_in};
 
     #[test]
     fn finds_a_windows_npm_shim_in_a_search_directory() {
@@ -136,6 +136,27 @@ mod windows_codex_discovery_tests {
         let shim = dir.join("codex.cmd");
         std::fs::write(&shim, b"@exit /b 0\r\n").unwrap();
         assert_eq!(find_codex_in(&[dir.clone()]), Some(shim));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn app_server_probe_stops_the_shim_descendant() {
+        let dir = std::env::temp_dir().join(format!("island-install-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("server.rs");
+        std::fs::write(&source, r#"use std::io::{BufRead, Write};
+fn main() { let mut lines = std::io::stdin().lock().lines();
+let _ = lines.next(); println!("{{\"id\":1,\"result\":{{}}}}");
+let _ = lines.next(); let _ = lines.next(); println!("{{\"id\":2,\"result\":{{}}}}");
+std::io::stdout().flush().unwrap(); std::thread::sleep(std::time::Duration::from_secs(2));
+std::fs::write(std::env::var_os("CODEX_HOME").unwrap().to_string_lossy().to_string() + "\\survived", "yes").unwrap(); }"#).unwrap();
+        let helper = dir.join("server.exe");
+        assert!(std::process::Command::new("rustc").args(["--edition", "2024"]).arg(source).arg("-o").arg(helper).status().unwrap().success());
+        let shim = dir.join("codex.cmd");
+        std::fs::write(&shim, "@echo off\r\n\"%~dp0server.exe\" %*\r\n").unwrap();
+        app_server_call(&shim, &dir, "test", serde_json::json!({})).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(!dir.join("survived").exists(), "probe descendant survived cleanup");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -150,13 +171,9 @@ fn find_codex_in(dirs: &[PathBuf]) -> Option<PathBuf> {
 
 /// One request to a throwaway stdio `codex app-server` for `codex_home`.
 pub(crate) fn app_server_call(codex: &Path, codex_home: &Path, method: &str, params: Value) -> Result<Value, String> {
-    let mut child = Command::new(codex)
-        .arg("app-server")
-        .env("CODEX_HOME", codex_home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+    let mut command = Command::new(codex);
+    command.arg("app-server").env("CODEX_HOME", codex_home);
+    let (mut child, probe) = crate::platform::process::spawn_probe(&mut command, crate::platform::ProcessIo::new(true, true, false))
         .map_err(|e| format!("couldn't start codex: {e}"))?;
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
@@ -171,16 +188,15 @@ pub(crate) fn app_server_call(codex: &Path, codex_home: &Path, method: &str, par
         }
     });
     let init = json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-island", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {}}});
-    writeln!(stdin, "{init}").map_err(|e| e.to_string())?;
     let result = (|| {
+        writeln!(stdin, "{init}").map_err(|e| e.to_string())?;
         rx.recv_timeout(Duration::from_secs(15)).map_err(|_| "codex app-server didn't start".to_string())?;
         writeln!(stdin, "{}", json!({"method": "initialized"})).map_err(|e| e.to_string())?;
         writeln!(stdin, "{}", json!({"id": 2, "method": method, "params": params})).map_err(|e| e.to_string())?;
         let r = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| format!("{method} timed out"))?;
         r.get("result").cloned().ok_or_else(|| format!("{method}: {}", r["error"]))
     })();
-    let _ = child.kill();
-    let _ = child.wait();
+    probe.stop(&mut child).map_err(|e| format!("couldn't stop codex app-server: {e}"))?;
     result
 }
 

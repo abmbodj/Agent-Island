@@ -59,6 +59,22 @@ pub(crate) fn spawn(command: &mut Command, io: super::ProcessIo) -> io::Result<(
     Ok((child, group))
 }
 
+pub(crate) struct Probe(Group);
+
+pub(crate) fn spawn_probe(command: &mut Command, io: super::ProcessIo) -> io::Result<(Child, Probe)> {
+    let (child, group) = spawn(command, io)?;
+    Ok((child, Probe(group)))
+}
+
+impl Probe {
+    pub(crate) fn stop(&self, child: &mut Child) -> io::Result<()> {
+        let result = self.0.terminate(true);
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+    }
+}
+
 fn resume_initial_thread(pid: u32, process: *mut c_void) -> io::Result<()> {
     // Stable Rust does not expose Child's main-thread handle. A suspended new
     // process has one thread, which can be found in a Toolhelp thread snapshot.

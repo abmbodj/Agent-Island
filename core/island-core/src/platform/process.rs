@@ -11,6 +11,21 @@ pub(crate) fn spawn(command: &mut Command, io: super::ProcessIo) -> std::io::Res
     Ok((child, group))
 }
 
+pub(crate) struct Probe;
+
+pub(crate) fn spawn_probe(command: &mut Command, io: super::ProcessIo) -> std::io::Result<(Child, Probe)> {
+    io.apply(command);
+    Ok((command.spawn()?, Probe))
+}
+
+impl Probe {
+    pub(crate) fn stop(&self, child: &mut Child) -> std::io::Result<()> {
+        let _ = child.kill();
+        let _ = child.wait();
+        Ok(())
+    }
+}
+
 pub(crate) struct Group(i32);
 
 impl Group {
