@@ -16,13 +16,12 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// `AGENT_ISLAND_TOOLS` (colon-separated dirs) is searched first, so tests and demos can stand in fake agents.
+    /// `AGENT_ISLAND_TOOLS` (platform-separated dirs) is searched first, so tests and demos can stand in fake agents.
     pub fn standard(home: &Path) -> Self {
-        let extra = std::env::var("AGENT_ISLAND_TOOLS").unwrap_or_default();
-        let extra = extra.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect::<Vec<_>>();
-        let dirs = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from).into_iter();
-        Tools { dirs: extra.into_iter().chain(dirs).chain([home.join(".local/bin")]).chain(Self::bundled())
-            .chain([PathBuf::from("/usr/bin")]).collect() }
+        let extra = std::env::var_os("AGENT_ISLAND_TOOLS").unwrap_or_default();
+        let dirs = std::env::split_paths(&extra).filter(|d| !d.as_os_str().is_empty())
+            .chain(crate::platform::tools::default_dirs(home)).collect();
+        Tools { dirs }
     }
 
     /// The Codex the ChatGPT and Codex desktop apps ship and keep updated themselves. It is often newer
@@ -37,9 +36,10 @@ impl Tools {
     /// Only the agents race on version; git and gh keep search order (and /usr/bin/git, an Xcode shim, is never run).
     /// An `AGENT_ISLAND_TOOLS` override always wins, so fake agents in tests and demos stay in charge.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
-        let found: Vec<PathBuf> = self.dirs.iter().map(|d| d.join(name)).filter(|p| p.is_file()).collect();
-        let overridden = std::env::var("AGENT_ISLAND_TOOLS").unwrap_or_default().split(':')
-            .any(|d| !d.is_empty() && found.first().is_some_and(|p| p.parent() == Some(Path::new(d))));
+        let found: Vec<PathBuf> = self.dirs.iter().flat_map(|d| crate::platform::tools::candidates(d, name)).filter(|p| p.is_file()).collect();
+        let extra = std::env::var_os("AGENT_ISLAND_TOOLS").unwrap_or_default();
+        let overridden = std::env::split_paths(&extra)
+            .any(|d| !d.as_os_str().is_empty() && found.first().is_some_and(|p| p.parent() == Some(d.as_path())));
         if found.len() < 2 || overridden || !matches!(name, "claude" | "codex") {
             return found.into_iter().next();
         }
@@ -118,8 +118,7 @@ fn cancelled(cwd: &str) -> bool {
 
 /// A PATH for child processes (gh runs git and credential helpers): the tool's own dir, then the usual ones.
 pub fn search_path(bin: &Path) -> std::ffi::OsString {
-    let usual = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
-    std::env::join_paths(bin.parent().map(Path::to_path_buf).into_iter().chain(usual)).unwrap_or_default()
+    crate::platform::tools::search_path(bin)
 }
 
 fn run(bin: &Path, cwd: &str, args: &[&str]) -> Result<String, String> {

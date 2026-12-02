@@ -1,5 +1,11 @@
 pub(crate) mod files;
 pub(crate) mod watcher;
+#[cfg(target_os = "macos")]
+#[path = "tools_macos.rs"]
+pub(crate) mod tools;
+#[cfg(windows)]
+#[path = "tools_windows.rs"]
+pub(crate) mod tools;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProcessIo {

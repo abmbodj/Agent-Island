@@ -26,7 +26,9 @@ The shared Windows local-IPC transport uses native AF_UNIX sockets with no added
 
 Windows process handling is in progress and **unverified on Windows**: managed commands start suspended without a console window, join a Job Object, then resume. The job can terminate its members without launching another process. Unlike macOS's graceful stop signal, termination is forced. Each managed launch takes a system-wide thread snapshot to locate its initial thread; its latency and resource cost are unmeasured. Launch fails safely if the snapshot shows multiple threads, but the primary thread is inferred rather than obtained directly from process creation; replace this with a creation API that retains the primary-thread handle or atomically assigns the job. Descendant cleanup and failure handling still require Windows testing.
 
-Process exit monitoring uses `kqueue` on macOS and Windows registered waits on Windows, without polling. The Windows watcher and its resource use are **unverified on Windows** pending the runner test and review.
+Process exit monitoring uses `kqueue` on macOS and Windows registered waits on Windows, without polling. Windows CI passed basic exit and idle-shutdown tests. Concurrent cases, access-denied behavior and resource use remain **unverified on Windows**.
+
+Windows tool discovery searches the user-local bin directory, `%APPDATA%\npm`, and the inherited `PATH`, including `.exe`, `.cmd`, `.bat`, and `.com` candidates. Child processes inherit the Windows `PATH` with the selected tool's directory first. Installer-specific Codex discovery, real CLI execution, terminal handoff, and behavior with installed Windows agents remain **unverified on Windows**.
 
 ## Ordered implementation plan
 
