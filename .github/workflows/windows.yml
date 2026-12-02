@@ -23,6 +23,11 @@ jobs:
         run: cargo test -p island-ipc
       - name: Check hook
         run: cargo check -p island-hook
+      - name: Test Windows file identity
+        run: |
+          rustc --edition 2024 --test island-core/src/platform/files.rs -o "$env:RUNNER_TEMP\island-files-tests.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\island-files-tests.exe"
       - name: Test Rust workspace
         run: cargo test --workspace
       - name: Lint Rust workspace

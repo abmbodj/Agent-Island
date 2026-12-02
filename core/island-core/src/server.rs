@@ -9,7 +9,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use island_ipc::{Listener as UnixListener, Stream as UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -360,7 +359,11 @@ impl Core {
         }
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
-        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+        if let Err(e) = crate::platform::files::protect_socket(&sock) {
+            drop(listener);
+            let _ = std::fs::remove_file(&sock);
+            return Err(format!("protect {}: {e}", sock.display()));
+        }
 
         let kq = unsafe { libc::kqueue() };
         // User event used only to wake the PID thread for shutdown.
@@ -588,7 +591,11 @@ fn codex_titles(home: &Path, request: &Value) -> Option<Value> {
     path.hash(&mut revision);
     let ids = request["ids"].as_array()?;
     for id in ids { id.as_str().hash(&mut revision); }
-    metadata.as_ref().map(|m| (m.dev(), m.ino(), m.len(), m.modified().ok())).hash(&mut revision);
+    let file_identity = match &metadata {
+        Some(m) => Some((crate::platform::files::identity(&path, m).ok()?, m.len(), m.modified().ok())),
+        None => None,
+    };
+    file_identity.hash(&mut revision);
     let revision = revision.finish().to_string();
     if request["revision"].as_str() == Some(&revision) { return None }
 
@@ -646,6 +653,6 @@ fn install_hook_binary(src: &std::path::Path, dst: &std::path::Path) -> Result<(
     std::fs::create_dir_all(dst.parent().unwrap()).map_err(|e| e.to_string())?;
     let tmp = dst.with_extension("new");
     std::fs::write(&tmp, &new).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    crate::platform::files::mark_executable(&tmp).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dst).map_err(|e| e.to_string())
 }

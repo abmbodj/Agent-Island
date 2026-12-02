@@ -1,3 +1,5 @@
+pub(crate) mod files;
+
 #[derive(Clone, Copy)]
 pub(crate) struct ProcessIo {
     pub(crate) stdin: bool,
