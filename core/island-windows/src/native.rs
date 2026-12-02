@@ -15,6 +15,10 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 #[repr(C)]
 struct Point { x: i32, y: i32 }
 #[repr(C)]
+struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+#[repr(C)]
+struct IconIdentifier { size: u32, window: Handle, id: u32, guid: [u8; 16] }
+#[repr(C)]
 struct Message { window: Handle, message: u32, wparam: usize, lparam: isize, time: u32, point: Point, private: u32 }
 #[repr(C)]
 struct WindowClass {
@@ -32,7 +36,10 @@ struct NotifyIcon {
 #[link(name = "kernel32")]
 unsafe extern "system" { fn GetModuleHandleW(name: *const u16) -> Handle; }
 #[link(name = "shell32")]
-unsafe extern "system" { fn Shell_NotifyIconW(message: u32, data: *mut NotifyIcon) -> i32; }
+unsafe extern "system" {
+    fn Shell_NotifyIconW(message: u32, data: *mut NotifyIcon) -> i32;
+    fn Shell_NotifyIconGetRect(identifier: *const IconIdentifier, rect: *mut Rect) -> i32;
+}
 #[link(name = "user32")]
 unsafe extern "system" {
     fn RegisterClassW(class: *const WindowClass) -> u16;
@@ -50,6 +57,7 @@ unsafe extern "system" {
     fn CreatePopupMenu() -> Handle;
     fn AppendMenuW(menu: Handle, flags: u32, id: usize, text: *const u16) -> i32;
     fn DestroyMenu(menu: Handle) -> i32;
+    fn GetCursorPos(point: *mut Point) -> i32;
     fn SetForegroundWindow(window: Handle) -> i32;
     fn TrackPopupMenu(menu: Handle, flags: u32, x: i32, y: i32, reserved: i32, window: Handle, rect: Handle) -> u32;
 }
@@ -65,7 +73,7 @@ fn icon(window: Handle, action: u32) -> bool {
     data.size = size_of::<NotifyIcon>() as u32;
     data.window = window;
     data.id = 1;
-    data.flags = 1 | 2 | 4; // NIF_MESSAGE | NIF_ICON | NIF_TIP
+    data.flags = 1 | 2 | 4 | 0x80; // NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP
     data.callback = WM_TRAY;
     data.icon = unsafe { LoadIconW(null_mut(), 32512usize as *const u16) }; // IDI_APPLICATION
     for (dst, src) in data.tip.iter_mut().zip("Agent Island".encode_utf16()) { *dst = src; }
@@ -78,6 +86,17 @@ fn icon(window: Handle, action: u32) -> bool {
         }
     }
     true
+}
+
+fn menu_anchor(window: Handle) -> Point {
+    let identifier = IconIdentifier { size: size_of::<IconIdentifier>() as u32, window, id: 1, guid: [0; 16] };
+    let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { Shell_NotifyIconGetRect(&identifier, &mut rect) } >= 0 {
+        return Point { x: rect.left, y: rect.bottom };
+    }
+    let mut point = Point { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut point); }
+    point
 }
 
 unsafe extern "system" fn window_proc(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize {
@@ -94,7 +113,7 @@ unsafe extern "system" fn window_proc(window: Handle, message: u32, wparam: usiz
                 let menu = CreatePopupMenu();
                 if !menu.is_null() {
                     AppendMenuW(menu, 0, 1, wide("Quit").as_ptr());
-                    let point = Point { x: (wparam as u16 as i16) as i32, y: ((wparam >> 16) as u16 as i16) as i32 };
+                    let point = menu_anchor(window);
                     SetForegroundWindow(window);
                     let selected = TrackPopupMenu(menu, 0x0100 | 0x0002, point.x, point.y, 0, window, null_mut());
                     DestroyMenu(menu);
