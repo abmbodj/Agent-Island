@@ -27,6 +27,11 @@ unsafe extern "system" {
     fn accept(socket: Socket, address: *mut c_void, len: *mut i32) -> Socket;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+}
+
 fn error() -> io::Error { io::Error::from_raw_os_error(unsafe { WSAGetLastError() }) }
 
 fn new_socket() -> io::Result<OwnedSocket> {
@@ -108,7 +113,13 @@ impl Iterator for Incoming<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let raw = unsafe { accept(self.0.0.as_raw_socket() as _, std::ptr::null_mut(), std::ptr::null_mut()) };
         Some(if raw == INVALID_SOCKET { Err(error()) } else {
-            Ok(Stream(Arc::new(unsafe { TcpStream::from_raw_socket(raw as _) })))
+            let socket = unsafe { TcpStream::from_raw_socket(raw as _) };
+            // Some Winsock providers can return inheritable accepted handles.
+            if unsafe { SetHandleInformation(raw as *mut c_void, 1, 0) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Stream(Arc::new(socket)))
+            }
         })
     }
 }
