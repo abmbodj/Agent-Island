@@ -38,6 +38,8 @@ jobs:
           rustc --edition 2024 --test island-core/src/platform/tools_windows.rs -o "$env:RUNNER_TEMP\island-tools-tests.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:RUNNER_TEMP\island-tools-tests.exe"
+      - name: Test Windows Codex command
+        run: cargo test -p island-core --lib codex_prompt_is_not_placed_on_a_batch_command_line
       - name: Test Rust workspace
         run: cargo test --workspace
       - name: Lint Rust workspace

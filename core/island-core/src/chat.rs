@@ -23,6 +23,26 @@ pub struct Image {
     pub data: String,
 }
 
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::{command, Settings};
+    use crate::pr::Tools;
+
+    #[test]
+    fn codex_prompt_is_not_placed_on_a_batch_command_line() {
+        let dir = std::env::temp_dir().join(format!("island-codex-command-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("codex.cmd"), b"@exit /b 0\r\n").unwrap();
+        let tools = Tools { dirs: vec![dir.clone()] };
+        let prompt = "first line\r\n& echo unsafe \"quoted\"";
+        let cmd = command(&tools, "codex", ".", prompt, None, &Settings::default()).unwrap();
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args.last().unwrap(), &std::ffi::OsStr::new("-"));
+        assert!(!args.iter().any(|arg| *arg == std::ffi::OsStr::new(prompt)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
 const IMAGES_LIMIT: usize = 24_000_000;
 
