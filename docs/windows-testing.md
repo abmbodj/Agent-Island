@@ -4,7 +4,7 @@ Windows support is still in development. The current native tray host is not con
 
 ## Download a CI build
 
-Once a Windows CI run succeeds, open that branch or pull request in GitHub, select **Actions**, open the successful **Windows** run, and download **agent-island-windows-unsigned** under Artifacts. Extract the zip and run `island-windows.exe`. The build is unsigned. No artifact is available until that job succeeds.
+Once a Windows CI run succeeds, open the repository’s **Actions** tab in GitHub, select the **Windows** workflow and the successful run for the branch or pull request, and download **agent-island-windows-unsigned** under Artifacts. Extract the zip and run `island-windows.exe`. The build is unsigned. No artifact is available until that job succeeds.
 
 ## Build locally
 
