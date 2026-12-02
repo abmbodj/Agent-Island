@@ -1,3 +1,5 @@
+pub(crate) fn codex_prompt_on_stdin() -> bool { true }
+
 #[cfg(test)]
 mod tests {
     use super::{candidates, search_path, unique};

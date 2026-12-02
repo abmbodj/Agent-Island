@@ -23,6 +23,30 @@ pub struct Image {
     pub data: String,
 }
 
+#[cfg(test)]
+mod prompt_tests {
+    use super::append_codex_prompt;
+    use std::ffi::OsStr;
+    use std::process::Command;
+
+    #[test]
+    fn stdin_prompt_does_not_enter_the_shell_argument_list() {
+        let prompt = "line one\r\n& echo \"unsafe\" 雪\\";
+        let mut command = Command::new("codex");
+        append_codex_prompt(&mut command, prompt, true);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [OsStr::new("--"), OsStr::new("-")]);
+        assert!(!args.contains(&OsStr::new(prompt)));
+    }
+
+    #[test]
+    fn argument_prompt_keeps_existing_mac_behavior() {
+        let mut command = Command::new("codex");
+        append_codex_prompt(&mut command, "hello", false);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [OsStr::new("--"), OsStr::new("hello")]);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::{command, Chats, Settings};
@@ -701,6 +725,10 @@ pub struct Chats {
     next: Mutex<u64>,
 }
 
+fn append_codex_prompt(command: &mut Command, prompt: &str, use_stdin: bool) {
+    command.args(["--", if use_stdin { "-" } else { prompt }]);
+}
+
 fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<&str>, settings: &Settings) -> Result<Command, String> {
     let bin: PathBuf = tools.find(agent).ok_or_else(|| format!("Could not find {agent} on this Mac."))?;
     let mut c = Command::new(&bin);
@@ -719,7 +747,7 @@ fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<
             if let Some(s) = session {
                 c.args(["resume", s]);
             }
-            c.args(["--", prompt]);
+            append_codex_prompt(&mut c, prompt, crate::platform::tools::codex_prompt_on_stdin());
         }
         other => return Err(format!("Unknown agent {other}")),
     }
@@ -1093,7 +1121,8 @@ impl Chats {
             if decision.is_some_and(|(_, a, _)| a == "implement") && settings.mode.is_none() {
                 c.args(["--permission-mode", "default"]);
             }
-            crate::platform::process::spawn(&mut c, crate::platform::ProcessIo::new(chat.agent == "claude", true, true)).map_err(|e| e.to_string())
+            let use_stdin = chat.agent == "claude" || (chat.agent == "codex" && crate::platform::tools::codex_prompt_on_stdin());
+            crate::platform::process::spawn(&mut c, crate::platform::ProcessIo::new(use_stdin, true, true)).map_err(|e| e.to_string())
         });
         let (mut child, group) = match spawned {
             Ok(c) => c,
@@ -1122,7 +1151,11 @@ impl Chats {
         let mut stdin = child.stdin.take();
         let (chat, text) = (chat.clone(), text.to_string());
         std::thread::spawn(move || {
-            if let Some(w) = stdin.as_mut() {
+            if chat.agent == "codex" {
+                if let Some(mut w) = stdin.take() {
+                    let _ = w.write_all(text.as_bytes());
+                }
+            } else if let Some(w) = stdin.as_mut() {
                 let mut content: Vec<Value> = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}})).collect();
                 if !text.trim().is_empty() { content.push(json!({"type": "text", "text": text})) }
                 let line = json!({"type": "user", "message": {"role": "user", "content": content}});
