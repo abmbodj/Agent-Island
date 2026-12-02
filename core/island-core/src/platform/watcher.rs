@@ -10,7 +10,7 @@ mod tests {
         #[cfg(unix)]
         let mut command = { let mut c = Command::new("sleep"); c.arg("30"); c };
         #[cfg(windows)]
-        let mut command = { let mut c = Command::new("cmd.exe"); c.args(["/C", "ping -n 30 127.0.0.1 >NUL"]); c };
+        let mut command = { let mut c = Command::new("powershell.exe"); c.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"]); c };
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let watcher = Arc::new(Watcher::new().unwrap());
         assert!(watcher.watch(child.id() as i32));
