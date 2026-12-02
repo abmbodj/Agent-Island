@@ -26,6 +26,8 @@ The shared Windows local-IPC transport uses native AF_UNIX sockets with no added
 
 Windows process handling is in progress and **unverified on Windows**: managed commands start suspended without a console window, join a Job Object, then resume. The job can terminate its members without launching another process. Unlike macOS's graceful stop signal, termination is forced. Each managed launch takes a system-wide thread snapshot to locate its initial thread; its latency and resource cost are unmeasured. Launch fails safely if the snapshot shows multiple threads, but the primary thread is inferred rather than obtained directly from process creation; replace this with a creation API that retains the primary-thread handle or atomically assigns the job. Descendant cleanup and failure handling still require Windows testing.
 
+Process exit monitoring uses `kqueue` on macOS and Windows registered waits on Windows, without polling. The Windows watcher and its resource use are **unverified on Windows** pending the runner test and review.
+
 ## Ordered implementation plan
 
 Keep each independently reviewable PR around 400 changed lines or less; split a stage further when needed. For each PR run core tests and macOS build before every commit, review and fix until a clean review, verify branch CI, squash merge, and reinstall merged main. Preserve existing macOS behavior. No PR merges until a real Windows job builds, tests and lints the core and Windows app, and the macOS build passes. Since neither the Windows app nor a compiling Windows core exists at baseline, prepare incremental changes without merging until this gate can run honestly; do not replace it with a no-op or mark a skipped job as a pass.

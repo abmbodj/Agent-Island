@@ -1,4 +1,5 @@
 pub(crate) mod files;
+pub(crate) mod watcher;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProcessIo {

@@ -63,7 +63,7 @@ struct Inner {
     shared: Mutex<Shared>,
     wake: Condvar,
     emit: Emit,
-    kq: i32,
+    watcher: crate::platform::watcher::Watcher,
     sock: PathBuf,
     stop: AtomicBool,
     integrations: Integrations,
@@ -108,7 +108,7 @@ impl Inner {
         }
         let pids: Vec<i32> = g.store.snapshot().sessions.iter().filter_map(|s| s.pid).collect();
         for pid in pids {
-            if g.watched.insert(pid) && !watch_exit(self.kq, pid) {
+            if g.watched.insert(pid) && !self.watcher.watch(pid) {
                 g.store.process_exited(pid, now_ms()); // already gone
             }
         }
@@ -326,26 +326,6 @@ fn last_rate_limits(path: &std::path::Path) -> Option<Value> {
     tail.lines().rev().filter(|l| l.contains("\"rate_limits\"")).find_map(|l| serde_json::from_str(l).ok())
 }
 
-fn kq_user(kq: i32, flags: u16, fflags: u32) {
-    let ev = libc::kevent { ident: 0, filter: libc::EVFILT_USER, flags, fflags, data: 0, udata: std::ptr::null_mut() };
-    unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
-}
-
-/// Register for the process's exit. Returns false only if it has already exited.
-#[cfg(target_os = "macos")]
-fn watch_exit(kq: i32, pid: i32) -> bool {
-    let ev = libc::kevent {
-        ident: pid as usize,
-        filter: libc::EVFILT_PROC,
-        flags: libc::EV_ADD | libc::EV_ONESHOT,
-        fflags: libc::NOTE_EXIT,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    };
-    let ok = unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } == 0;
-    ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
 impl Core {
     pub fn start(cfg: Config, emit: Emit) -> Result<Core, String> {
         std::fs::create_dir_all(&cfg.support_dir).map_err(|e| e.to_string())?;
@@ -365,9 +345,7 @@ impl Core {
             return Err(format!("protect {}: {e}", sock.display()));
         }
 
-        let kq = unsafe { libc::kqueue() };
-        // User event used only to wake the PID thread for shutdown.
-        kq_user(kq, libc::EV_ADD | libc::EV_CLEAR, 0);
+        let watcher = crate::platform::watcher::Watcher::new().map_err(|e| format!("process watcher: {e}"))?;
         let mut store = Store::default();
         store.desktop_sessions = Some(cfg.home.join("Library/Application Support/Claude/claude-code-sessions"));
         let usage_file = cfg.support_dir.join("usage.json");
@@ -389,7 +367,7 @@ impl Core {
             }),
             wake: Condvar::new(),
             emit,
-            kq,
+            watcher,
             sock,
             stop: AtomicBool::new(false),
             integrations,
@@ -412,14 +390,11 @@ impl Core {
 
         let i = inner.clone();
         std::thread::Builder::new().name("island-pids".into()).spawn(move || loop {
-            let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
-            let n = unsafe { libc::kevent(i.kq, std::ptr::null(), 0, &mut ev, 1, std::ptr::null()) };
+            let event = i.watcher.wait();
             if i.stop.load(Ordering::SeqCst) {
-                unsafe { libc::close(i.kq) }; // only this thread closes it, so the fd can't be reused under us
                 break;
             }
-            if n == 1 && ev.filter == libc::EVFILT_PROC {
-                let pid = ev.ident as i32;
+            if let Ok(Some(pid)) = event {
                 let mut g = i.lock();
                 g.watched.remove(&pid);
                 g.store.process_exited(pid, now_ms());
@@ -628,7 +603,7 @@ impl Drop for Core {
         let _ = UnixStream::connect(&self.inner.sock); // wake accept()
         let _ = std::fs::remove_file(&self.inner.sock);
         self.inner.wake.notify_all();
-        kq_user(self.inner.kq, 0, libc::NOTE_TRIGGER); // wake kevent()
+        self.inner.watcher.shutdown();
     }
 }
 
