@@ -44,6 +44,8 @@ jobs:
         run: |
           cargo test -p island-core --lib installer::windows_hook_tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p island-core --lib install::windows_codex_discovery_tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p island-core --test codex_install
       - name: Test Rust workspace
         run: cargo test --workspace

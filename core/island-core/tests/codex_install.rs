@@ -101,7 +101,7 @@ fn trust_block_appends_and_removes_cleanly() {
 #[test]
 fn real_codex_trusts_the_hashes_we_write() {
     let Some(codex) = island_core::install::find_codex() else { return };
-    let home = std::path::PathBuf::from(format!("/tmp/isl-trust-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("isl-trust-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let hooks = install_codex_hooks(None, HOOK).unwrap();

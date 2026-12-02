@@ -1,6 +1,13 @@
 pub(crate) fn codex_prompt_on_stdin() -> bool { true }
 pub(crate) fn claude_hook_uses_exec() -> bool { true }
 
+pub(crate) fn installer_codex_dirs() -> Vec<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE").filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+    let mut dirs = default_dirs(home.as_deref().unwrap_or_else(|| std::path::Path::new("")));
+    if home.is_none() { dirs.remove(0); }
+    dirs
+}
+
 #[cfg(test)]
 mod tests {
     use super::{candidates, search_path, unique};

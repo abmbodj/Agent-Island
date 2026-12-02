@@ -125,17 +125,27 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 // MARK: Codex app-server helpers (Codex computes its own hook trust hashes)
 
 /// The user's `codex` CLI, or the one bundled in the Codex desktop app.
+#[cfg(all(test, windows))]
+mod windows_codex_discovery_tests {
+    use super::find_codex_in;
+
+    #[test]
+    fn finds_a_windows_npm_shim_in_a_search_directory() {
+        let dir = std::env::temp_dir().join(format!("island-install-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("codex.cmd");
+        std::fs::write(&shim, b"@exit /b 0\r\n").unwrap();
+        assert_eq!(find_codex_in(&[dir.clone()]), Some(shim));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 pub fn find_codex() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    [
-        home.join(".local/bin/codex"),
-        PathBuf::from("/opt/homebrew/bin/codex"),
-        PathBuf::from("/usr/local/bin/codex"),
-        PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
-        PathBuf::from("/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
+    find_codex_in(&crate::platform::tools::installer_codex_dirs())
+}
+
+fn find_codex_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().flat_map(|dir| crate::platform::tools::candidates(dir, "codex")).find(|p| p.is_file())
 }
 
 /// One request to a throwaway stdio `codex app-server` for `codex_home`.
