@@ -222,13 +222,28 @@ struct Change {
     appended: Option<String>,
 }
 
+#[cfg(test)]
+mod hook_filename_tests {
+    use super::hook_filename;
+
+    #[test]
+    fn hook_filename_follows_the_platform_executable_suffix() {
+        assert_eq!(hook_filename(""), "island-hook");
+        assert_eq!(hook_filename(".exe"), "island-hook.exe");
+    }
+}
+
+fn hook_filename(executable_suffix: &str) -> String {
+    format!("island-hook{executable_suffix}")
+}
+
 impl Integrations {
     pub fn new(support: PathBuf, home: PathBuf) -> Self {
         Integrations { support, home }
     }
 
     pub fn hook_path(&self) -> PathBuf {
-        self.support.join("bin/island-hook")
+        self.support.join("bin").join(hook_filename(std::env::consts::EXE_SUFFIX))
     }
 
     fn claude_settings(&self) -> PathBuf {
