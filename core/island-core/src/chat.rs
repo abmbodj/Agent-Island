@@ -72,9 +72,14 @@ mod windows_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("capture.rs");
         std::fs::write(&source, r#"use std::io::{Read, Write};
-fn main() { std::io::stderr().write_all(&vec![b'x'; 131072]).unwrap();
+fn main() { let args: Vec<String> = std::env::args().collect();
+let resumed = args.iter().any(|a| a == "resume");
+if resumed { assert!(args.windows(4).any(|a| a == ["resume", "fake-session", "--", "-"])); }
+std::io::stderr().write_all(&vec![b'x'; 131072]).unwrap();
 let mut b = Vec::new(); std::io::stdin().read_to_end(&mut b).unwrap();
-std::fs::write("captured.tmp", b).unwrap(); std::fs::rename("captured.tmp", "captured").unwrap();
+let target = if resumed { "resumed" } else { "captured" };
+std::fs::write("captured.tmp", b).unwrap(); std::fs::rename("captured.tmp", target).unwrap();
+println!("{{\"type\":\"thread.started\",\"thread_id\":\"fake-session\"}}");
 println!("{{\"type\":\"turn.completed\"}}"); }"#).unwrap();
         let helper = dir.join("capture.exe");
         assert!(std::process::Command::new("rustc").args(["--edition", "2024"]).arg(source).arg("-o").arg(helper).status().unwrap().success());
@@ -82,13 +87,25 @@ println!("{{\"type\":\"turn.completed\"}}"); }"#).unwrap();
         let chats = Chats::default();
         let tools = Tools { dirs: vec![dir.clone()] };
         let prompt = "first line\r\n& echo unsafe \"quoted\" 雪\\".repeat(5000);
-        chats.start(&tools, "codex", dir.to_str().unwrap(), &prompt, vec![], Settings::default()).unwrap();
+        let id = chats.start(&tools, "codex", dir.to_str().unwrap(), &prompt, vec![], Settings::default()).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let captured = dir.join("captured");
         while !captured.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(std::fs::read(&captured).unwrap(), prompt.as_bytes());
+        while chats.list()[0]["status"] == "running" && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(chats.list()[0]["status"], "idle");
+        let reply = "resume\r\nwith & metacharacters";
+        chats.send(&tools, id, reply, vec![], Settings::default()).unwrap();
+        let resumed = dir.join("resumed");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !resumed.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read(resumed).unwrap(), reply.as_bytes());
         while chats.list()[0]["status"] == "running" && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
