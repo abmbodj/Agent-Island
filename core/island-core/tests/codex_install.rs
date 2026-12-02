@@ -20,6 +20,26 @@ use serde_json::Value;
 
 const HOOK: &str = "/Users/me/Library/Application Support/AgentIsland/bin/island-hook";
 
+#[test]
+fn windows_hook_install_is_idempotent_and_removable() {
+    let hook = r"C:\Users\me\AppData\Local\AgentIsland\bin\island-hook.exe";
+    let parts = island_core::installer::ClaudeParts { hooks: true, statusline: true };
+    let claude = island_core::installer::install_claude(None, hook, parts).unwrap();
+    assert_eq!(island_core::installer::install_claude(Some(&claude), hook, parts).unwrap(), claude);
+    assert_eq!(uninstall_claude(&claude, None).unwrap(), None);
+    let codex = install_codex_hooks(None, hook).unwrap();
+    assert_eq!(install_codex_hooks(Some(&codex), hook).unwrap(), codex);
+    assert_eq!(codex_trust_keys(&codex, r"C:\Users\me\.codex\hooks.json").len(), CODEX_EVENTS.len());
+    assert_eq!(uninstall_claude(&codex, None).unwrap(), None);
+}
+
+#[test]
+fn trust_keys_escape_windows_paths_for_toml() {
+    let key = "C:\\Users\\me\\\"quoted\"\\hooks.json:stop:0:0";
+    let block = codex_config_block(&[(key.into(), "sha256:abc".into())]);
+    assert_eq!(block, "\n[hooks.state.\"C:\\\\Users\\\\me\\\\\\\"quoted\\\"\\\\hooks.json:stop:0:0\"]\ntrusted_hash = \"sha256:abc\"\n");
+}
+
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{}/../../fixtures/settings/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }

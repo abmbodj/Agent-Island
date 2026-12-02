@@ -5,6 +5,10 @@ use serde_json::{json, Value};
 /// Present in every command we write; how our entries are recognised on uninstall.
 pub const MARKER: &str = "/island-hook'";
 
+fn has_marker(text: &str) -> bool {
+    text.contains(MARKER) || text.contains("\\island-hook.exe'") || text.contains("/island-hook.exe'")
+}
+
 pub const CLAUDE_EVENTS: [&str; 12] = [
     "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
     "PermissionRequest", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop",
@@ -90,17 +94,14 @@ pub fn codex_trust_keys(hooks_json: &str, hooks_path: &str) -> Vec<(String, Stri
     CODEX_EVENTS
         .iter()
         .filter_map(|e| {
-            let i = v["hooks"][e].as_array()?.iter().position(|g| g.to_string().contains(MARKER_JSON))?;
+            let i = v["hooks"][e].as_array()?.iter().position(|g| has_marker(&g.to_string()))?;
             Some((event_label(e), format!("{hooks_path}:{}:{i}:0", event_label(e))))
         })
         .collect()
 }
 
-/// Our marker as it appears inside JSON-encoded text.
-const MARKER_JSON: &str = "/island-hook'";
-
 pub fn codex_config_block(entries: &[(String, String)]) -> String {
-    entries.iter().map(|(k, h)| format!("\n[hooks.state.\"{k}\"]\ntrusted_hash = \"{h}\"\n")).collect()
+    entries.iter().map(|(k, h)| format!("\n[hooks.state.{}]\ntrusted_hash = {}\n", json!(k), json!(h))).collect()
 }
 
 pub fn append_block(config: Option<&str>, block: &str) -> String {
@@ -136,7 +137,7 @@ fn add_groups(mut s: String, events: &[&str], st: &jsonedit::Style, group: impl 
         };
         match hooks.get(event) {
             Some(arr @ Node::Arr { .. }) => {
-                if !text_of(&s, arr).contains(MARKER) {
+                if !has_marker(text_of(&s, arr)) {
                     s = jsonedit::append_item(&s, arr, 2, &group(event), st);
                 }
             }
@@ -168,7 +169,7 @@ pub fn install_claude(original: Option<&str>, hook: &str, parts: ClaudeParts) ->
             Some(sl) => {
                 if let Some(cmd @ Node::Scalar { .. }) = sl.get("command") {
                     let current: String = serde_json::from_str(text_of(&s, cmd)).map_err(|e| e.to_string())?;
-                    if !current.contains(MARKER) {
+                    if !has_marker(&current) {
                         let wrapped = Value::String(statusline_command(hook, Some(&current))).to_string();
                         s = jsonedit::replace(&s, cmd, &wrapped);
                     }
@@ -193,7 +194,7 @@ pub fn uninstall_claude(current: &str, original: Option<&str>) -> Result<Option<
         let Some(Node::Obj { members, .. }) = root.get("hooks") else { break };
         for (event, _, arr) in members {
             if let Node::Arr { items, .. } = arr {
-                if let Some(i) = items.iter().position(|it| text_of(&s, it).contains(MARKER)) {
+                if let Some(i) = items.iter().position(|it| has_marker(text_of(&s, it))) {
                     s = if items.len() == 1 && orig["hooks"].get(event).is_none() {
                         jsonedit::remove_child(&s, root.get("hooks").unwrap(), members.iter().position(|m| &m.0 == event).unwrap())
                     } else {
@@ -214,7 +215,7 @@ pub fn uninstall_claude(current: &str, original: Option<&str>) -> Result<Option<
 
     let root = jsonedit::parse(&s)?;
     if let Some(sl) = root.get("statusLine") {
-        if text_of(&s, sl).contains(MARKER) {
+        if has_marker(text_of(&s, sl)) {
             s = match orig_root.get("statusLine") {
                 Some(o) => jsonedit::replace(&s, sl, text_of(orig_text, o)),
                 None => remove_member(&s, &root, "statusLine"),
