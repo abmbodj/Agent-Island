@@ -10,6 +10,8 @@ pub(crate) fn default_dirs(home: &Path) -> Vec<PathBuf> {
 
 pub(crate) fn candidates(dir: &Path, name: &str) -> Vec<PathBuf> { vec![dir.join(name)] }
 
+pub(crate) fn unique(paths: Vec<PathBuf>) -> Vec<PathBuf> { paths }
+
 pub(crate) fn search_path(bin: &Path) -> OsString {
     let usual = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
     std::env::join_paths(bin.parent().map(Path::to_path_buf).into_iter().chain(usual)).unwrap_or_default()

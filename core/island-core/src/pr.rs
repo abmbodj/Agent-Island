@@ -36,7 +36,8 @@ impl Tools {
     /// Only the agents race on version; git and gh keep search order (and /usr/bin/git, an Xcode shim, is never run).
     /// An `AGENT_ISLAND_TOOLS` override always wins, so fake agents in tests and demos stay in charge.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
-        let found: Vec<PathBuf> = self.dirs.iter().flat_map(|d| crate::platform::tools::candidates(d, name)).filter(|p| p.is_file()).collect();
+        let found = crate::platform::tools::unique(self.dirs.iter()
+            .flat_map(|d| crate::platform::tools::candidates(d, name)).filter(|p| p.is_file()).collect());
         let extra = std::env::var_os("AGENT_ISLAND_TOOLS").unwrap_or_default();
         let overridden = std::env::split_paths(&extra)
             .any(|d| !d.as_os_str().is_empty() && found.first().is_some_and(|p| p.parent() == Some(d.as_path())));

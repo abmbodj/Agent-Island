@@ -28,7 +28,7 @@ Windows process handling is in progress and **unverified on Windows**: managed c
 
 Process exit monitoring uses `kqueue` on macOS and Windows registered waits on Windows, without polling. Windows CI passed basic exit and idle-shutdown tests. Concurrent cases, access-denied behavior and resource use remain **unverified on Windows**.
 
-Windows tool discovery searches the user-local bin directory, `%APPDATA%\npm`, and the inherited `PATH`, including `.exe`, `.cmd`, `.bat`, and `.com` candidates. Child processes inherit the Windows `PATH` with the selected tool's directory first. Installer-specific Codex discovery, real CLI execution, terminal handoff, and behavior with installed Windows agents remain **unverified on Windows**.
+Windows tool discovery searches the user-local bin directory, `%APPDATA%\npm`, and the inherited `PATH`, including `.exe`, `.cmd`, `.bat`, and `.com` candidates. Child processes inherit the Windows `PATH` with the selected tool's directory first. Batch shims have shell-specific argument limitations; arbitrary prompt and path round-tripping through them is not yet established. Installer-specific Codex discovery, real CLI execution, terminal handoff, and behavior with installed Windows agents remain **unverified on Windows**.
 
 ## Ordered implementation plan
 

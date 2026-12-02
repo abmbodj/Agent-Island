@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use super::{candidates, search_path};
+    use super::{candidates, search_path, unique};
     use std::path::Path;
 
     #[test]
@@ -15,9 +15,46 @@ mod tests {
         let path = search_path(Path::new(r"C:\Program Files\Tools\claude.exe"));
         assert_eq!(std::env::split_paths(&path).next().as_deref(), Some(Path::new(r"C:\Program Files\Tools")));
     }
+
+    #[test]
+    fn repeated_paths_do_not_create_duplicate_installs() {
+        let dir = std::env::temp_dir().join(format!("island-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent.exe");
+        std::fs::write(&path, b"fake").unwrap();
+        assert_eq!(unique(vec![path.clone(), path.clone()]), vec![path]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn command_shim_preserves_complex_arguments() {
+        use std::os::windows::ffi::OsStrExt;
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("island-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("args.rs");
+        let helper = dir.join("args.exe");
+        std::fs::write(&source, r#"use std::os::windows::ffi::OsStrExt;
+fn main() { for a in std::env::args_os().skip(1) { println!("{:?}", a.encode_wide().collect::<Vec<_>>()); } }"#).unwrap();
+        assert!(Command::new("rustc").args(["--edition", "2024"]).arg(&source).arg("-o").arg(&helper).status().unwrap().success());
+        let shim = dir.join("agent.cmd");
+        std::fs::write(&shim, format!("@echo off\r\n\"{}\" %*\r\n", helper.display())).unwrap();
+        let args = ["two words", "quoted \"value\"", "a&b", "unicode-雪", "trailing\\"];
+        let output = Command::new(shim).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let expected: String = args.iter().map(|a| format!("{:?}\n", std::ffi::OsStr::new(a).encode_wide().collect::<Vec<_>>())).collect();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"), expected);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 use std::ffi::OsString;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CompareStringOrdinal(first: *const u16, first_len: i32, second: *const u16, second_len: i32, ignore_case: i32) -> i32;
+}
 
 pub(crate) fn default_dirs(home: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![home.join(".local").join("bin")];
@@ -34,6 +71,20 @@ pub(crate) fn candidates(dir: &Path, name: &str) -> Vec<PathBuf> {
     if Path::new(name).extension().is_some() { return vec![dir.join(name)]; }
     ["exe", "cmd", "bat", "com"].into_iter().map(|extension| dir.join(format!("{name}.{extension}")))
         .chain(std::iter::once(dir.join(name))).collect()
+}
+
+pub(crate) fn unique(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen: Vec<Vec<u16>> = Vec::new();
+    let mut result = Vec::new();
+    for path in paths {
+        let key: Vec<u16> = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()).as_os_str().encode_wide().collect();
+        let duplicate = seen.iter().any(|previous| {
+            let (Ok(a), Ok(b)) = (i32::try_from(previous.len()), i32::try_from(key.len())) else { return false };
+            unsafe { CompareStringOrdinal(previous.as_ptr(), a, key.as_ptr(), b, 1) == 2 } // CSTR_EQUAL
+        });
+        if !duplicate { seen.push(key); result.push(path); }
+    }
+    result
 }
 
 pub(crate) fn search_path(bin: &Path) -> OsString {
