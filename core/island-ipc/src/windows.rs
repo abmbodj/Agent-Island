@@ -111,3 +111,37 @@ impl Iterator for Incoming<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
+    }
+
+    fn assert_not_inheritable(socket: Socket) {
+        let mut flags = 0;
+        assert_ne!(unsafe { GetHandleInformation(socket as *mut c_void, &mut flags) }, 0);
+        assert_eq!(flags & 1, 0, "socket handle must not be inherited");
+    }
+
+    #[test]
+    fn local_socket_handles_are_not_inheritable() {
+        let path = std::env::temp_dir().join(format!("island-inherit-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = Listener::bind(&path).unwrap();
+        assert_not_inheritable(listener.0.as_raw_socket() as _);
+        let server = std::thread::spawn(move || {
+            let stream = listener.incoming().next().unwrap().unwrap();
+            assert_not_inheritable(stream.0.as_raw_socket() as _);
+            assert_not_inheritable(stream.try_clone().unwrap().0.as_raw_socket() as _);
+        });
+        let client = Stream::connect(&path).unwrap();
+        assert_not_inheritable(client.0.as_raw_socket() as _);
+        assert_not_inheritable(client.try_clone().unwrap().0.as_raw_socket() as _);
+        server.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+}
