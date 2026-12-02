@@ -71,8 +71,9 @@ mod windows_tests {
         let dir = std::env::temp_dir().join(format!("island-codex-stdin-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("capture.rs");
-        std::fs::write(&source, r#"use std::io::Read;
-fn main() { let mut b = Vec::new(); std::io::stdin().read_to_end(&mut b).unwrap();
+        std::fs::write(&source, r#"use std::io::{Read, Write};
+fn main() { std::io::stderr().write_all(&vec![b'x'; 131072]).unwrap();
+let mut b = Vec::new(); std::io::stdin().read_to_end(&mut b).unwrap();
 std::fs::write("captured.tmp", b).unwrap(); std::fs::rename("captured.tmp", "captured").unwrap();
 println!("{{\"type\":\"turn.completed\"}}"); }"#).unwrap();
         let helper = dir.join("capture.exe");
@@ -80,8 +81,8 @@ println!("{{\"type\":\"turn.completed\"}}"); }"#).unwrap();
         std::fs::write(dir.join("codex.cmd"), "@echo off\r\n\"%~dp0capture.exe\" %*\r\n").unwrap();
         let chats = Chats::default();
         let tools = Tools { dirs: vec![dir.clone()] };
-        let prompt = "first line\r\n& echo unsafe \"quoted\" 雪\\";
-        chats.start(&tools, "codex", dir.to_str().unwrap(), prompt, vec![], Settings::default()).unwrap();
+        let prompt = "first line\r\n& echo unsafe \"quoted\" 雪\\".repeat(5000);
+        chats.start(&tools, "codex", dir.to_str().unwrap(), &prompt, vec![], Settings::default()).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let captured = dir.join("captured");
         while !captured.exists() && std::time::Instant::now() < deadline {
@@ -1153,7 +1154,8 @@ impl Chats {
         std::thread::spawn(move || {
             if chat.agent == "codex" {
                 if let Some(mut w) = stdin.take() {
-                    let _ = w.write_all(text.as_bytes());
+                    let prompt = text.clone();
+                    std::thread::spawn(move || { let _ = w.write_all(prompt.as_bytes()); });
                 }
             } else if let Some(w) = stdin.as_mut() {
                 let mut content: Vec<Value> = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}})).collect();
