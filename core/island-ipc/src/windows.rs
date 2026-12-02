@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 type Socket = usize;
@@ -20,7 +20,7 @@ struct Address {
 unsafe extern "system" {
     fn WSAStartup(version: u16, data: *mut c_void) -> i32;
     fn WSAGetLastError() -> i32;
-    fn socket(af: i32, kind: i32, protocol: i32) -> Socket;
+    fn WSASocketW(af: i32, kind: i32, protocol: i32, info: *const c_void, group: u32, flags: u32) -> Socket;
     fn connect(socket: Socket, address: *const Address, len: i32) -> i32;
     fn bind(socket: Socket, address: *const Address, len: i32) -> i32;
     fn listen(socket: Socket, backlog: i32) -> i32;
@@ -37,7 +37,8 @@ fn new_socket() -> io::Result<OwnedSocket> {
         unsafe { WSAStartup(0x0202, data.as_mut_ptr().cast()) }
     });
     if status != 0 { return Err(io::Error::from_raw_os_error(status)); }
-    let raw = unsafe { socket(1, 1, 0) }; // AF_UNIX, SOCK_STREAM
+    // WSA_FLAG_NO_HANDLE_INHERIT prevents subprocesses retaining hook sockets.
+    let raw = unsafe { WSASocketW(1, 1, 0, std::ptr::null(), 0, 0x81) }; // AF_UNIX, SOCK_STREAM, OVERLAPPED | NO_HANDLE_INHERIT
     if raw == INVALID_SOCKET { return Err(error()); }
     Ok(unsafe { OwnedSocket::from_raw_socket(raw as _) })
 }
@@ -52,7 +53,7 @@ fn address(path: &Path) -> io::Result<Address> {
     Ok(address)
 }
 
-pub struct Stream(TcpStream);
+pub struct Stream(Arc<TcpStream>);
 
 impl Stream {
     pub fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
@@ -61,21 +62,21 @@ impl Stream {
         if unsafe { connect(socket.as_raw_socket() as _, &address, std::mem::size_of::<Address>() as i32) } != 0 {
             return Err(error());
         }
-        Ok(Self(TcpStream::from(socket)))
+        Ok(Self(Arc::new(TcpStream::from(socket))))
     }
 
-    pub fn try_clone(&self) -> io::Result<Self> { self.0.try_clone().map(Self) }
+    pub fn try_clone(&self) -> io::Result<Self> { Ok(Self(Arc::clone(&self.0))) }
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> { self.0.set_read_timeout(timeout) }
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> { self.0.set_write_timeout(timeout) }
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> { self.0.shutdown(how) }
 }
 
 impl Read for &Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { (&self.0).read(buf) }
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { (&*self.0).read(buf) }
 }
 impl Write for &Stream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { (&self.0).write(buf) }
-    fn flush(&mut self) -> io::Result<()> { (&self.0).flush() }
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { (&*self.0).write(buf) }
+    fn flush(&mut self) -> io::Result<()> { (&*self.0).flush() }
 }
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { (&*self).read(buf) }
@@ -107,7 +108,7 @@ impl Iterator for Incoming<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let raw = unsafe { accept(self.0.0.as_raw_socket() as _, std::ptr::null_mut(), std::ptr::null_mut()) };
         Some(if raw == INVALID_SOCKET { Err(error()) } else {
-            Ok(Stream(unsafe { TcpStream::from_raw_socket(raw as _) }))
+            Ok(Stream(Arc::new(unsafe { TcpStream::from_raw_socket(raw as _) })))
         })
     }
 }
