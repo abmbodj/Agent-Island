@@ -25,7 +25,7 @@ pub struct Image {
 
 #[cfg(all(test, windows))]
 mod windows_tests {
-    use super::{command, Settings};
+    use super::{command, Chats, Settings};
     use crate::pr::Tools;
 
     #[test]
@@ -39,6 +39,35 @@ mod windows_tests {
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args.last().unwrap(), &std::ffi::OsStr::new("-"));
         assert!(!args.iter().any(|arg| *arg == std::ffi::OsStr::new(prompt)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn codex_batch_shim_receives_multiline_prompt_on_stdin() {
+        let dir = std::env::temp_dir().join(format!("island-codex-stdin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("capture.rs");
+        std::fs::write(&source, r#"use std::io::Read;
+fn main() { let mut b = Vec::new(); std::io::stdin().read_to_end(&mut b).unwrap();
+std::fs::write("captured.tmp", b).unwrap(); std::fs::rename("captured.tmp", "captured").unwrap();
+println!("{{\"type\":\"turn.completed\"}}"); }"#).unwrap();
+        let helper = dir.join("capture.exe");
+        assert!(std::process::Command::new("rustc").args(["--edition", "2024"]).arg(source).arg("-o").arg(helper).status().unwrap().success());
+        std::fs::write(dir.join("codex.cmd"), "@echo off\r\n\"%~dp0capture.exe\" %*\r\n").unwrap();
+        let chats = Chats::default();
+        let tools = Tools { dirs: vec![dir.clone()] };
+        let prompt = "first line\r\n& echo unsafe \"quoted\" 雪\\";
+        chats.start(&tools, "codex", dir.to_str().unwrap(), prompt, vec![], Settings::default()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let captured = dir.join("captured");
+        while !captured.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read(&captured).unwrap(), prompt.as_bytes());
+        while chats.list()[0]["status"] == "running" && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(chats.list()[0]["status"], "idle");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
