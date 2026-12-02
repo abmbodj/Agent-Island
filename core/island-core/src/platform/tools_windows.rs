@@ -1,4 +1,5 @@
 pub(crate) fn codex_prompt_on_stdin() -> bool { true }
+pub(crate) fn claude_hook_uses_exec() -> bool { true }
 
 #[cfg(test)]
 mod tests {

@@ -40,6 +40,11 @@ jobs:
           & "$env:RUNNER_TEMP\island-tools-tests.exe"
       - name: Test Windows Codex command
         run: cargo test -p island-core --lib chat::windows_tests::
+      - name: Test hook configuration
+        run: |
+          cargo test -p island-core --lib installer::windows_hook_tests::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p island-core --test codex_install
       - name: Test Rust workspace
         run: cargo test --workspace
       - name: Lint Rust workspace

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 pub const MARKER: &str = "/island-hook'";
 
 fn has_marker(text: &str) -> bool {
-    text.contains(MARKER) || text.contains("\\island-hook.exe'") || text.contains("/island-hook.exe'")
+    text.contains(MARKER) || ["\\island-hook.exe'", "/island-hook.exe'", "\\island-hook.exe\"", "/island-hook.exe\""].iter().any(|marker| text.contains(marker))
 }
 
 pub const CLAUDE_EVENTS: [&str; 12] = [
@@ -20,12 +20,36 @@ pub struct ClaudeParts {
     pub statusline: bool,
 }
 
+#[cfg(test)]
+mod windows_hook_tests {
+    use super::{claude_group_for_platform, has_marker};
+
+    #[test]
+    fn claude_windows_hook_uses_an_executable_and_argument_vector() {
+        let path = r"C:\Users\A B\AgentIsland\bin\island-hook.exe";
+        let group = claude_group_for_platform(path, "PermissionRequest", true);
+        let hook = &group["hooks"][0];
+        assert_eq!(hook["command"], path);
+        assert_eq!(hook["args"], serde_json::json!(["claude"]));
+        assert_eq!(hook["timeout"], 86400);
+        assert!(has_marker(&group.to_string()));
+    }
+}
+
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 fn claude_group(hook: &str, event: &str) -> Value {
-    let mut h = json!({"type": "command", "command": format!("{} claude 2>/dev/null || true", shell_quote(hook))});
+    claude_group_for_platform(hook, event, crate::platform::tools::claude_hook_uses_exec())
+}
+
+fn claude_group_for_platform(hook: &str, event: &str, windows: bool) -> Value {
+    let mut h = if windows {
+        json!({"type": "command", "command": hook, "args": ["claude"]})
+    } else {
+        json!({"type": "command", "command": format!("{} claude 2>/dev/null || true", shell_quote(hook))})
+    };
     if event == "PermissionRequest" {
         // Approvals wait for the user; the island answers or releases the hook.
         h["timeout"] = json!(86400);

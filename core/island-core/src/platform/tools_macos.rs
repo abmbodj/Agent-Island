@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn codex_prompt_on_stdin() -> bool { false }
+pub(crate) fn claude_hook_uses_exec() -> bool { false }
 
 pub(crate) fn default_dirs(home: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin"), home.join(".local/bin")];
