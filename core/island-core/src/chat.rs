@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -629,6 +629,53 @@ fn control(g: &mut State, v: &Value) {
     }
 }
 
+/// How many folders' command lists the `/` menu remembers.
+const COMMAND_FOLDERS: usize = 20;
+
+/// Claude's slash commands as last seen in each folder, most recent first, for the composer's `/` menu.
+/// Read from disk on first use, and written only when a folder's list changes, not on every turn.
+#[derive(Default)]
+struct Commands {
+    file: Option<PathBuf>,
+    seen: Option<Vec<Seen>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Seen {
+    cwd: String,
+    commands: Vec<String>,
+}
+
+impl Commands {
+    fn seen(&mut self) -> &mut Vec<Seen> {
+        let file = &self.file;
+        self.seen.get_or_insert_with(|| file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+    }
+
+    fn record(&mut self, cwd: &str, commands: Vec<String>) {
+        let seen = self.seen();
+        let changed = match seen.iter().position(|s| s.cwd == cwd) {
+            Some(i) => seen.remove(i).commands != commands,
+            None => true,
+        };
+        seen.insert(0, Seen { cwd: cwd.into(), commands });
+        seen.truncate(COMMAND_FOLDERS);
+        if !changed { return }
+        let json = serde_json::to_vec(seen).unwrap_or_default();
+        let Some(file) = &self.file else { return };
+        let tmp = file.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, file);
+        }
+    }
+
+    /// The folder's own list, else the most recently seen one: a new folder usually shares the user's commands.
+    fn lookup(&mut self, cwd: &str) -> Vec<String> {
+        let seen = self.seen();
+        seen.iter().find(|s| s.cwd == cwd).or(seen.first()).map(|s| s.commands.clone()).unwrap_or_default()
+    }
+}
+
 pub struct Chat {
     pub id: u64,
     pub agent: String,
@@ -637,6 +684,7 @@ pub struct Chat {
     /// A hook-reported session's history, opened from its row: its session id. Not listed as an island chat.
     external: Option<String>,
     state: Mutex<State>,
+    commands: Arc<Mutex<Commands>>,
 }
 
 impl Chat {
@@ -659,6 +707,7 @@ impl Chat {
 pub struct Chats {
     list: Mutex<HashMap<u64, Arc<Chat>>>,
     next: Mutex<u64>,
+    commands: Arc<Mutex<Commands>>,
 }
 
 fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<&str>, settings: &Settings) -> Result<Command, String> {
@@ -688,6 +737,18 @@ fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<
 }
 
 impl Chats {
+    /// Chats that remember Claude's slash commands in `support_dir`.
+    pub fn new(support_dir: &Path) -> Self {
+        let commands = Commands { file: Some(support_dir.join("claude-commands.json")), seen: None };
+        Chats { commands: Arc::new(Mutex::new(commands)), ..Default::default() }
+    }
+
+    /// The slash commands the agent accepts in a headless chat in `cwd`. Codex runs none outside its terminal.
+    pub fn commands(&self, agent: &str, cwd: &str) -> Vec<String> {
+        if agent != "claude" { return vec![] }
+        self.commands.lock().unwrap_or_else(|e| e.into_inner()).lookup(cwd)
+    }
+
     pub fn start(&self, tools: &Tools, agent: &str, cwd: &str, text: &str, images: Vec<Image>, settings: Settings) -> Result<u64, String> {
         if text.trim().is_empty() && images.is_empty() {
             return Err("Write a message first.".into());
@@ -716,6 +777,7 @@ impl Chats {
             cwd: cwd.into(),
             title,
             external,
+            commands: self.commands.clone(),
             state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, pid: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, question: None, approval: None, executing_plan: false, retry: None, history: None }),
         });
         chat
@@ -1118,6 +1180,10 @@ impl Chats {
             let mut plan_success = false;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(names) = v["slash_commands"].as_array().filter(|_| v["subtype"] == "init") {
+                    let names = names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
+                    chat.commands.lock().unwrap_or_else(|e| e.into_inner()).record(&chat.cwd, names);
+                }
                 let mut g = chat.lock();
                 if matches!(v["type"].as_str(), Some("control_request" | "control_cancel_request")) {
                     control(&mut g, &v);

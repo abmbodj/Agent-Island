@@ -112,7 +112,9 @@ final class PanelModel: ObservableObject {
     @Published var chatStatus = "idle"
     @Published var chatError: String?
     @Published var disconnected = false
-    @Published var draft = ""
+    @Published var draft = "" {
+        didSet { if slashDismissed, slashQuery == nil { slashDismissed = false } }
+    }
     /// Images attached to the draft; sent with the next message.
     @Published var images: [ChatImage] = []
     /// The open chat's pending AskUserQuestion, and the options picked so far per question.
@@ -136,6 +138,14 @@ final class PanelModel: ObservableObject {
     @Published var options: [String: AgentOptions] = [:]
     /// The composer's open Mode or Model tray; Esc, sending or leaving the screen closes it.
     @Published var picker: ComposerPicker?
+    /// Claude's slash commands for the composer's folder, fetched when the command tray opens.
+    @Published var slashCommands: [String] = []
+    /// Esc closed the command tray; it stays closed until the draft stops being a lone `/` word.
+    @Published var slashDismissed = false
+    /// What follows the `/` while the draft is a single `/` word, the command tray's filter.
+    var slashQuery: String? { draft.first == "/" && !draft.contains(where: \.isWhitespace) ? String(draft.dropFirst()) : nil }
+    var slashTrayOpen: Bool { picker == nil && slashQuery != nil && !slashDismissed }
+    var trayOpen: Bool { picker != nil || slashTrayOpen }
     /// The open conversation's choices once changed there; nil means the chat's last settings.
     @Published var replySettings: TurnSettings?
     @Published var loadingChat = false

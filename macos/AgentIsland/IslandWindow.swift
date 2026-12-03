@@ -395,6 +395,8 @@ final class IslandController {
             if model.searchFieldFocused, (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
             if model.picker != nil {
                 model.picker = nil
+            } else if model.slashTrayOpen, panel.firstResponder is ComposerTextView {
+                model.slashDismissed = true
             } else if model.staged != nil {
                 model.undo()
             } else if model.canGoBack {
