@@ -30,6 +30,8 @@ struct ChatEntry: Decodable, Equatable, Identifiable {
     var output: String
     /// Tool rows: "running" | "done" | "error"
     var status: String
+    /// Shell rows: the whole command; `input` is only its one-line summary.
+    var command: String
     /// What changed since the last turn, e.g. "Opus 5.5 · High"; empty when nothing did.
     var caption: String
     /// User rows: how many images went with the message.
@@ -37,7 +39,28 @@ struct ChatEntry: Decodable, Equatable, Identifiable {
     /// Edit/MultiEdit/Write rows: lines the change adds and removes.
     var added: Int
     var removed: Int
+    /// Delegation rows: the delegated task as the provider reported it. Nil for every other tool.
+    var task: ChatTask?
     var id: Int { index }
+}
+
+/// Mirrors island-core's `Delegation`.
+struct ChatTask: Decodable, Equatable {
+    var title: String
+    /// The subagent type or agent path the provider named; may be empty.
+    var agent: String
+    var prompt: String
+    /// "running" | "launched" | "completed" | "failed" | "interrupted"
+    var state: String
+    var result: String
+}
+
+extension ChatEntry: ChatRowSource {
+    var rowIndex: Int { index }
+    /// Claude's Bash and Codex's shell. A running, failed or approval-pending call stays a row of its own.
+    var rowRole: ChatRowRole {
+        kind == "tool" && task == nil && status == "done" && (name == "Bash" || name == "shell") ? .command : .other
+    }
 }
 
 /// An AskUserQuestion the agent is waiting on (the tool's own input shape).
