@@ -134,6 +134,8 @@ pub struct Entry {
     pub input: String,
     pub output: String,
     pub status: &'static str,
+    /// Shell rows: the whole command, where `input` keeps only a one-line summary.
+    pub command: String,
     /// User rows: the settings this turn ran with, when they changed (empty otherwise).
     pub caption: String,
     /// User rows: how many images went with the message.
@@ -188,7 +190,7 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 
 impl Entry {
     fn new(kind: &'static str, text: &str) -> Self {
-        Entry { kind, text: text.into(), name: String::new(), input: String::new(), output: String::new(), status: "done", caption: String::new(), images: 0, added: 0, removed: 0, task: None, rev: 0, key: String::new() }
+        Entry { kind, text: text.into(), name: String::new(), input: String::new(), output: String::new(), status: "done", command: String::new(), caption: String::new(), images: 0, added: 0, removed: 0, task: None, rev: 0, key: String::new() }
     }
 }
 
@@ -295,6 +297,7 @@ impl Transcript {
         let e = self.touch(i);
         e.name = name.into();
         e.input = summarize(input);
+        if let Some(c) = input["command"].as_str() { e.command = truncate(c, OUTPUT_LIMIT) }
         if is_claude_delegation(name) {
             let t = e.task.get_or_insert_with(|| Delegation::new("running"));
             if let Some(d) = input["description"].as_str().or(input["prompt"].as_str()) {
@@ -422,6 +425,12 @@ impl Transcript {
                     }
                 }
             }
+            // ponytail: Claude's SDK task_notification event; not yet seen in a live island run.
+            Some("system") if v["subtype"] == "task_notification" => {
+                let note = format!("<tool-use-id>{}</tool-use-id><status>{}</status><summary>{}</summary>",
+                    v["tool_use_id"].as_str().unwrap_or_default(), v["status"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default());
+                self.task_notification(&note);
+            }
             Some("result") => {
                 if let Some(s) = v["session_id"].as_str() {
                     self.session_id = Some(s.into());
@@ -468,11 +477,12 @@ impl Transcript {
                 self.tool(id, "edit", &json!({"path": paths.join(", ")}));
                 self.tool_result(id, "", item["status"] == "failed");
             }
-            (Some("item.started" | "item.completed"), Some("collab_tool_call")) => {
+            (Some("item.started" | "item.completed"), Some("collab_tool_call" | "collabAgentToolCall")) => {
                 // ponytail: shape follows Codex's app-server CollabAgentToolCall; not yet seen in a live `exec --json` run.
                 let failed = item["status"] == "failed";
-                for thread in item["receiver_thread_ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    let state = &item["agents_states"][thread];
+                let (threads, states) = if item["receiver_thread_ids"].is_array() { ("receiver_thread_ids", "agents_states") } else { ("receiverThreadIds", "agentsStates") };
+                for thread in item[threads].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let state = &item[states][thread];
                     let reported = state["status"].as_str().unwrap_or(if failed { "failed" } else { "running" });
                     self.subagent(thread, "", reported, state["message"].as_str().unwrap_or_default());
                     if let Some(p) = item["prompt"].as_str().filter(|_| item["tool"] == "spawn_agent") {
@@ -1343,5 +1353,31 @@ mod delegation_tests {
         assert_eq!((task(&t, 0).state, task(&t, 0).title.as_str()), ("running", "Review the diff"));
         t.apply_codex(&item("completed", "completed"));
         assert_eq!((task(&t, 0).state, task(&t, 0).result.as_str()), ("completed", "ok"));
+    }
+}
+
+#[cfg(test)]
+mod delegation_followup_tests {
+    use super::*;
+
+    #[test]
+    fn live_claude_notification_completes_a_background_agent() {
+        let mut t = Transcript::default();
+        t.apply_claude(&json!({"type": "assistant", "message": {"id": "m", "content": [{"type": "tool_use", "id": "t1", "name": "Agent", "input": {"description": "Dig", "run_in_background": true}}]}}));
+        t.apply_claude(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Async agent launched"}]}}));
+        assert_eq!(t.entries[0].task.as_ref().unwrap().state, "launched");
+        t.apply_claude(&json!({"type": "system", "subtype": "task_notification", "tool_use_id": "t1", "status": "completed", "summary": "done"}));
+        assert_eq!(t.entries[0].task.as_ref().unwrap().state, "completed");
+    }
+
+    #[test]
+    fn shell_rows_keep_the_whole_command_and_codex_accepts_camel_case_items() {
+        let mut t = Transcript::default();
+        let long = "echo ".to_string() + &"x".repeat(300);
+        t.tool("b1", "Bash", &json!({"command": long}));
+        assert!(t.entries[0].input.chars().count() <= 201 && t.entries[0].command == long);
+        t.apply_codex(&json!({"type": "item.completed", "item": {"id": "c", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed",
+            "prompt": "Review", "receiverThreadIds": ["th"], "agentsStates": {"th": {"status": "completed", "message": "ok"}}}}));
+        assert_eq!(t.entries[1].task.as_ref().unwrap().state, "completed");
     }
 }

@@ -30,6 +30,8 @@ struct ChatEntry: Decodable, Equatable, Identifiable {
     var output: String
     /// Tool rows: "running" | "done" | "error"
     var status: String
+    /// Shell rows: the whole command; `input` is only its one-line summary.
+    var command: String
     /// What changed since the last turn, e.g. "Opus 5.5 · High"; empty when nothing did.
     var caption: String
     /// User rows: how many images went with the message.

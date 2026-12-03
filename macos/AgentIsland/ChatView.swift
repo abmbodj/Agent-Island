@@ -512,7 +512,7 @@ struct ChatView: View {
                             if e.kind == "plan", let plan = model.plans.first(where: { $0.entryIndex == e.index }) {
                                 InlinePlan(model: model, plan: plan)
                             } else if e.kind == "tool", let task = e.task {
-                                SubagentCard(entry: e, task: task, expanded: $expanded).transition(.rise(reduceMotion: reduceMotion))
+                                SubagentCard(entry: e, task: task, needsApproval: needsApproval, expanded: $expanded).transition(.rise(reduceMotion: reduceMotion))
                             } else {
                                 EntryView(entry: e, needsApproval: needsApproval, expanded: $expanded, signIn: e.status == "signedOut" && e.index == model.entries.last?.index && model.chatStatus != "running" ? model.signIn : nil).transition(.rise(reduceMotion: reduceMotion))
                             }

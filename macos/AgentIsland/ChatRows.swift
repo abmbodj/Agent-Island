@@ -78,7 +78,7 @@ struct CommandGroupRow: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(entries) { e in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(e.input.isEmpty ? "(no command)" : e.input)
+                            Text(e.command.isEmpty ? (e.input.isEmpty ? "(no command)" : e.input) : e.command)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundStyle(ink)
                                 .textSelection(.enabled)
@@ -104,11 +104,13 @@ struct SubagentCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let entry: ChatEntry
     let task: ChatTask
+    var needsApproval = false
     @Binding var expanded: Set<Int>
 
     private var members: [Int] { [entry.index] }
     private var title: String { task.title.isEmpty ? "Delegated task" : task.title }
     private var status: String {
+        if needsApproval && entry.status == "running" { return "Needs approval" }
         switch task.state {
         case "running": return "Running"
         case "launched": return "Launched"
