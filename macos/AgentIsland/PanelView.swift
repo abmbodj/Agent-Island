@@ -2,7 +2,7 @@ import SwiftUI
 import Combine
 
 enum SessionListRoute: Hashable {
-    case activity, waiting, running, project(String), search
+    case activity, waiting, running, project(String), archived, search
 }
 
 /// State shared between the island controller and the SwiftUI panel.
@@ -33,6 +33,10 @@ final class PanelModel: ObservableObject {
     private var sourceBeforeSearch: SessionListRoute = .activity
     private var listSessions: [SessionList.Live] = []
     private var listChats: [SessionList.Saved] = []
+    private var listArchived: Set<SessionKey> = []
+    private let archive = SessionArchive()
+    /// Sessions the user archived; loaded when the panel opens.
+    @Published private(set) var archivedKeys: Set<SessionKey> = []
     /// Row-level hint after a jump fell back (e.g. Automation permission declined).
     @Published var hint: [String: String] = [:]
     /// Laid-out height of the panel content, reported by SwiftUI.
@@ -42,6 +46,7 @@ final class PanelModel: ObservableObject {
         didSet {
             if isOpen && !oldValue {
                 SessionTitles.shared.load()
+                archivedKeys = archive.load()
                 refreshPRs()
                 refreshChats()
                 refreshCodexTitles()
@@ -58,6 +63,8 @@ final class PanelModel: ObservableObject {
                 sessionList = SessionList()
                 listSessions = []
                 listChats = []
+                listArchived = []
+                archivedKeys = []
                 searchQuery = ""
                 searchResults = []
                 searchSelection = nil
@@ -219,12 +226,20 @@ final class PanelModel: ObservableObject {
             return SessionList.Live(key: session.key, title: label, cwd: session.cwd, projectRoot: session.projectRoot,
                                     state: session.state, since: session.since)
         }
-        guard live != listSessions || saved != listChats else { return }
+        guard live != listSessions || saved != listChats || archivedKeys != listArchived else { return }
         listSessions = live
         listChats = saved
-        sessionList = SessionList(live: live, saved: saved)
-        if !keepsSessionList && !sessionList.entries.isEmpty { keepsSessionList = true }
+        listArchived = archivedKeys
+        sessionList = SessionList(live: live, saved: saved, archived: archivedKeys)
+        if !keepsSessionList && !(sessionList.entries.isEmpty && sessionList.archived.isEmpty) { keepsSessionList = true }
+        if listRoute == .archived && sessionList.archived.isEmpty { listRoute = .activity }
         if listRoute == .search { updateSearch() }
+    }
+
+    func setArchived(_ key: SessionKey, _ on: Bool) {
+        archivedKeys = archive.set(key, archived: on, in: archivedKeys)
+        confirmingDelete = nil
+        rebuildSessionList()
     }
 
     func startSearch() {

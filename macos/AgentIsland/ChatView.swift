@@ -1294,6 +1294,7 @@ struct ChatRow: View {
         .onTapGesture { if model.editingTitle == nil { openRow() } }
         .contextMenu {
             Button("Rename session") { model.editTitle(keys: model.titleKeys(chat), title: model.title(chat)) }
+            archiveButton
             Button("Delete chat") { model.confirmingDelete = chat.id }
         }
         .accessibilityElement(children: model.isEditingTitle(model.titleKeys(chat)) ? .contain : .combine)
@@ -1303,7 +1304,18 @@ struct ChatRow: View {
         .accessibilityHint("Opens this conversation")
         .accessibilityActions {
             Button("Rename session") { model.editTitle(keys: model.titleKeys(chat), title: model.title(chat)) }
+            archiveButton
             Button("Delete chat") { model.confirmingDelete = chat.id }
+        }
+    }
+
+    /// Only a chat with an agent session ID can be archived: temporary chat numbers do not survive a restart.
+    @ViewBuilder
+    private var archiveButton: some View {
+        if let id = chat.sessionId {
+            let key = SessionKey(agent: chat.agent, id: id)
+            if model.archivedKeys.contains(key) { Button("Unarchive session") { model.setArchived(key, false) } }
+            else if state != .needsInput { Button("Archive session") { model.setArchived(key, true) } }
         }
     }
 }

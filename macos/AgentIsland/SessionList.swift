@@ -71,8 +71,10 @@ struct SessionList {
     let running: [Entry]
     let finished: [Entry]
     let groups: [Group]
+    /// Hidden by the user. A chat that needs input stays in the main list so a request is never buried.
+    let archived: [Entry]
 
-    init(live: [Live] = [], saved: [Saved] = []) {
+    init(live: [Live] = [], saved: [Saved] = [], archived hidden: Set<SessionKey> = []) {
         var bySession: [SessionKey: Saved] = [:]
         for chat in saved {
             if let key = chat.session, bySession[key] == nil { bySession[key] = chat }
@@ -96,13 +98,16 @@ struct SessionList {
         for entry in all {
             pathsByName[entry.project.name, default: []].insert(entry.project.id)
         }
-        let rows = all.map { entry in
+        let allRows = all.map { entry in
             var row = entry
             if !row.project.id.isEmpty, (pathsByName[row.project.name]?.count ?? 0) > 1 {
                 row.project.hint = row.project.id
             }
             return row
         }
+        let isArchived = { (row: Entry) in row.state != .needsInput && (row.session.map(hidden.contains) ?? false) }
+        archived = allRows.filter(isArchived)
+        let rows = allRows.filter { !isArchived($0) }
         waiting = rows.filter { $0.state == .needsInput }
         running = rows.filter { $0.state == .working }
         finished = rows.filter { $0.state == .finished }.sorted { $0.since > $1.since }

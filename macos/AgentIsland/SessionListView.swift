@@ -62,6 +62,8 @@ struct SessionListView: View {
             case .project(let id):
                 let project = model.sessionList.groups.first { $0.id == id }?.project
                 Text(project?.name ?? SessionList.Project(path: id).name).fontWeight(.semibold)
+            case .archived:
+                Text("Archived (\(model.sessionList.archived.count))").fontWeight(.semibold)
             case .search:
                 TextField("Search chats and projects", text: $model.searchQuery)
                     .textFieldStyle(.plain)
@@ -144,6 +146,7 @@ struct SessionListView: View {
                     }
                 }
             }
+            if !list.archived.isEmpty { out.append(.browse("Archived (\(list.archived.count))", .archived)) }
         case .waiting:
             if list.waiting.isEmpty { out.append(.title("No chats need input")) }
             entries(list.waiting)
@@ -154,6 +157,8 @@ struct SessionListView: View {
             let items = list.groups.first { $0.id == id }?.entries ?? []
             if items.isEmpty { out.append(.title("No chats in this project")) }
             entries(items)
+        case .archived:
+            entries(list.archived)
         case .search:
             if model.searchResults.isEmpty { out.append(.title("No matching chats")) }
             entries(model.searchResults, showProvider: true)
@@ -392,6 +397,7 @@ private struct SessionRow: View {
         .accessibilityHint(openHint)
         .contextMenu {
             Button("Rename session") { model.editTitle(keys: model.titleKeys(session), title: model.title(session)) }
+            archiveButton(for: session.key)
             if let c = model.chatFor(session) { Button("Delete chat") { model.confirmingDelete = c.id } }
         }
         // The row is one combined element, so its PR control is offered as actions.
@@ -405,8 +411,15 @@ private struct SessionRow: View {
             case .failed: Button("Retry pull request") { model.retryPR(session) }
             default: EmptyView()
             }
+            archiveButton(for: session.key)
             if let c = model.chatFor(session) { Button("Delete chat") { model.confirmingDelete = c.id } }
         }
+    }
+
+    @ViewBuilder
+    private func archiveButton(for key: SessionKey) -> some View {
+        if model.archivedKeys.contains(key) { Button("Unarchive session") { model.setArchived(key, false) } }
+        else if state != .needsInput { Button("Archive session") { model.setArchived(key, true) } }
     }
 }
 
