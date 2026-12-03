@@ -71,6 +71,8 @@ struct Inner {
     home: PathBuf,
     /// The last usage numbers, kept across restarts.
     usage_file: PathBuf,
+    /// The live sessions, kept across restarts.
+    sessions_file: PathBuf,
 }
 
 pub struct Core {
@@ -118,6 +120,12 @@ impl Inner {
             let tmp = self.usage_file.with_extension("json.tmp");
             if std::fs::write(&tmp, usage).is_ok() {
                 let _ = std::fs::rename(&tmp, &self.usage_file);
+            }
+        }
+        if let Some(sessions) = g.store.sessions_to_save(now_ms()) {
+            let tmp = self.sessions_file.with_extension("json.tmp");
+            if std::fs::write(&tmp, sessions).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.sessions_file);
             }
         }
         let json = Self::snapshot_json(g);
@@ -371,6 +379,10 @@ impl Core {
         if let Ok(saved) = std::fs::read_to_string(&usage_file) {
             store.restore_usage(&saved, now_ms());
         }
+        let sessions_file = cfg.support_dir.join("sessions.json");
+        if let Ok(saved) = std::fs::read_to_string(&sessions_file) {
+            store.restore_sessions(&saved, now_ms());
+        }
         let inner = Arc::new(Inner {
             shared: Mutex::new(Shared {
                 store,
@@ -392,6 +404,7 @@ impl Core {
             integrations,
             home: cfg.home.clone(),
             usage_file,
+            sessions_file,
         });
 
         let i = inner.clone();
@@ -440,6 +453,12 @@ impl Core {
                 };
             }
         }).map_err(|e| e.to_string())?;
+
+        // Restored sessions need their processes watched (and any that already exited ended) right away.
+        {
+            let mut g = inner.lock();
+            inner.changed(&mut g);
+        }
 
         Ok(Core { inner, chats: Default::default(), options: Default::default() })
     }

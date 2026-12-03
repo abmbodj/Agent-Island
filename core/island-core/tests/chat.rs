@@ -311,7 +311,13 @@ fn handoff_waits_for_exit_and_is_claimed_once() {
     assert_eq!(after["entries"], before["entries"]);
     assert_eq!(after["handoff"]["status"], "opened");
     assert!(chats.send(&tools, id, "blocked", vec![], Settings::default()).is_err());
-    assert!(chats.request_handoff(id, "iterm").is_err());
+    // Opened in Terminal, it can still be continued in another app; cancelling goes back to Terminal.
+    chats.request_handoff(id, "iterm").unwrap();
+    assert_eq!(chats.transcript(id, 0).unwrap()["handoff"]["target"], "iterm");
+    assert!(chats.request_handoff(id, "ghostty").is_err(), "an attempt in flight blocks another");
+    chats.cancel_handoff(id).unwrap();
+    let back = chats.transcript(id, 0).unwrap();
+    assert_eq!((back["handoff"]["status"].as_str(), back["handoff"]["target"].as_str()), (Some("opened"), Some("terminal")));
     chats.request_handoff(id, "terminal").unwrap();
     assert_eq!(chats.claim_handoffs(&tools).as_array().unwrap().len(), 1);
     chats.finish_handoff(id, token(&chats, id), Some("could not reopen")).unwrap();

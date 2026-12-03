@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub type Millis = u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum State {
     Working,
@@ -162,8 +162,8 @@ pub struct Subagent {
 }
 
 /// Everything needed to find the session's terminal tab/pane later.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Terminal {
     pub program: Option<String>,
     pub bundle_id: Option<String>,
@@ -305,7 +305,46 @@ pub struct Store {
     appserver_replies: Vec<(u64, Value)>,
     /// The Claude desktop app's session metadata (`<account>/<org>/local_<id>.json`); None = don't look.
     pub desktop_sessions: Option<PathBuf>,
+    /// The identity-level view of the sessions last handed out to be written to disk.
+    sessions_saved: String,
 }
+
+/// What survives a restart of the island: enough to list the session and jump to it again.
+/// Open approvals and questions don't (their hooks have already failed open), and neither do
+/// plans or subagents, which the next hook event reports again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSession {
+    id: String,
+    agent: String,
+    cwd: String,
+    project: String,
+    #[serde(default)]
+    project_root: Option<String>,
+    state: State,
+    #[serde(default)]
+    activity: String,
+    since: Millis,
+    #[serde(default)]
+    pid: Option<i32>,
+    #[serde(default)]
+    terminal: Terminal,
+    last_event: Millis,
+    #[serde(default)]
+    transcript_path: Option<String>,
+    #[serde(default)]
+    codex_home: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSessions {
+    saved_at: Millis,
+    sessions: Vec<SavedSession>,
+}
+
+/// A saved process id is only trusted for this long; after that the number may belong to something else.
+const SAVED_PID_TRUST: Millis = 12 * 60 * 60_000;
 
 /// Withdraw every pending item, releasing waiting hooks with an empty (no-decision) reply.
 fn clear_pending(s: &mut Session, replies: &mut Vec<(u64, String)>) {
@@ -962,6 +1001,61 @@ impl Store {
         }
         self.usage_saved = u.clone();
         self.usage = u;
+    }
+
+    fn saved_sessions(&self, now: Millis, volatile: bool) -> SavedSessions {
+        let sessions = self.sessions.iter()
+            .filter(|s| !matches!(s.state, State::Ended | State::Error))
+            .map(|s| SavedSession {
+                id: s.id.clone(), agent: s.agent.clone(), cwd: s.cwd.clone(), project: s.project.clone(),
+                project_root: s.project_root.clone(), state: s.state,
+                activity: if volatile { String::new() } else { s.activity.clone() },
+                since: if volatile { 0 } else { s.since },
+                pid: s.pid, terminal: s.terminal.clone(),
+                last_event: if volatile { 0 } else { s.last_event },
+                transcript_path: s.transcript_path.clone(), codex_home: s.codex_home.clone(),
+            })
+            .collect();
+        SavedSessions { saved_at: if volatile { 0 } else { now }, sessions }
+    }
+
+    /// The live sessions to write to disk, only when one appeared, went away or changed state or process.
+    /// Activity text and timestamps change with every tool call, so they never trigger a write by themselves.
+    pub fn sessions_to_save(&mut self, now: Millis) -> Option<String> {
+        let key = serde_json::to_string(&self.saved_sessions(now, true)).ok()?;
+        if key == self.sessions_saved {
+            return None;
+        }
+        self.sessions_saved = key;
+        serde_json::to_string(&self.saved_sessions(now, false)).ok()
+    }
+
+    /// Sessions listed by an earlier run, so a quit or crash doesn't make them vanish from the list.
+    /// They are what the island last knew: an agent that kept running reports again on its next event, and one
+    /// that exited is caught by its process (or goes stale). Nothing is invented: a turn that was waiting on an
+    /// answer shows as working, and a finished-but-unseen one as idle, so a restart never chimes or asks.
+    pub fn restore_sessions(&mut self, saved: &str, now: Millis) {
+        let Ok(saved) = serde_json::from_str::<SavedSessions>(saved) else { return };
+        let pid_trusted = now.saturating_sub(saved.saved_at) < SAVED_PID_TRUST;
+        for r in saved.sessions {
+            if self.sessions.iter().any(|s| s.id == r.id && s.agent == r.agent) {
+                continue;
+            }
+            let state = match r.state {
+                State::NeedsInput => State::Working,
+                State::Finished => State::Idle,
+                other => other,
+            };
+            self.sessions.push(Session {
+                id: r.id, agent: r.agent, cwd: r.cwd, project: r.project, project_root: r.project_root,
+                state, activity: r.activity, since: r.since, pending: vec![], plans: vec![], subagents: vec![],
+                pid: r.pid.filter(|_| pid_trusted), terminal: r.terminal, last_event: r.last_event, inline: false,
+                conn: None, identity_locked: false, file_changes: BTreeMap::new(), next_step: None, pr_offer: None,
+                transcript_path: r.transcript_path, codex_home: r.codex_home,
+            });
+        }
+        // What is on disk already says this; only a change from here needs writing.
+        self.sessions_saved = serde_json::to_string(&self.saved_sessions(now, true)).unwrap_or_default();
     }
 
     /// The usage to write to disk, when it changed in a way worth keeping: different numbers, or the same

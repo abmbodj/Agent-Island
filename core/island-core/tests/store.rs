@@ -434,3 +434,20 @@ fn a_desktop_prompt_that_also_asked_permission_clears_both_cards() {
     assert_eq!(s.snapshot().attention, 0);
     assert_eq!(only(&s).state, State::Working);
 }
+
+#[test]
+fn sessions_survive_a_restart_without_inventing_state() {
+    let mut s = store_with_session();
+    let saved = s.sessions_to_save(T0 + 5).expect("a new session is worth saving");
+    assert!(s.sessions_to_save(T0 + 6).is_none(), "unchanged identity is not rewritten");
+    let mut fresh = Store::default();
+    fresh.restore_sessions(&saved, T0 + 60_000);
+    let (a, b) = (only(&s), only(&fresh));
+    assert_eq!((a.id, a.agent, a.cwd, a.project), (b.id, b.agent, b.cwd, b.project));
+    assert!(b.pending.is_empty() && b.subagents.is_empty());
+    assert!(fresh.sessions_to_save(T0 + 61_000).is_none(), "restoring is not itself a change");
+    // An old save no longer vouches for its process ids.
+    let mut late = Store::default();
+    late.restore_sessions(&saved, T0 + 24 * 60 * 60_000);
+    assert_eq!(only(&late).pid, None);
+}
