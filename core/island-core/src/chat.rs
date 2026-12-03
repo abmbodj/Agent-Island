@@ -654,8 +654,9 @@ impl Commands {
 
     fn record(&mut self, cwd: &str, commands: Vec<String>) {
         let seen = self.seen();
+        // A folder moving to the front is a change too: the order decides eviction and the fallback after a restart.
         let changed = match seen.iter().position(|s| s.cwd == cwd) {
-            Some(i) => seen.remove(i).commands != commands,
+            Some(i) => seen.remove(i).commands != commands || i > 0,
             None => true,
         };
         seen.insert(0, Seen { cwd: cwd.into(), commands });

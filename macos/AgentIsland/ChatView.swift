@@ -180,11 +180,12 @@ struct Composer: View {
     private var cwd: String { mode == .new ? model.composerDir : (model.chat?.cwd ?? model.composerDir) }
     /// Changes when the command tray opens or its agent or folder changes, to fetch the list again.
     private var slashFolder: String? { model.slashQuery == nil ? nil : chipAgent + "\n" + cwd }
-    /// The commands the tray shows, names that start with the typed text first.
+    /// The commands the tray shows: an exact name first, so Return sends it, then names that start with the typed text.
     private var slashRows: [String] {
         guard chipAgent == "claude", let q = model.slashQuery?.lowercased() else { return [] }
         let hits = model.slashCommands.filter { q.isEmpty || $0.lowercased().contains(q) }
-        return hits.filter { $0.lowercased().hasPrefix(q) } + hits.filter { !$0.lowercased().hasPrefix(q) }
+        let rank = { (name: String) in name.lowercased() == q ? 0 : name.lowercased().hasPrefix(q) ? 1 : 2 }
+        return hits.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
     }
 
     /// Up and Down move through the shown commands; Tab or Return completes the selected one,
@@ -213,7 +214,7 @@ struct Composer: View {
                 Hairline().padding(.horizontal, Space.l)
             } else if model.slashTrayOpen {
                 CommandTray(model: model, agent: chipAgent, matches: slashRows, selection: slashSelection,
-                            canHandoff: mode == .reply && model.chat?.sessionId != nil,
+                            canHandoff: mode == .reply && model.chat?.sessionId != nil && model.historySession == nil && !model.disconnected,
                             hover: { slashSelection = $0 }, choose: { model.draft = "/\($0) "; focusTick += 1 })
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
                 Hairline().padding(.horizontal, Space.l)
