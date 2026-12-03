@@ -493,6 +493,12 @@ extension PanelModel {
         }
     }
 
+    func loadSlashCommands(agent: String, cwd: String) {
+        struct Reply: Decodable { var commands: [String] }
+        let commands = (try? CoreBridge.shared.call(["op": "chatCommands", "agent": agent, "cwd": cwd], as: Reply.self))?.commands ?? []
+        if commands != slashCommands { slashCommands = commands }
+    }
+
     func chooseComposerDir() {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
