@@ -346,6 +346,8 @@ struct ChatView: View {
     @State private var follow = true
     @State private var viewport: CGFloat = 0
     @State private var wheel: Any?
+    /// Open disclosures by entry index, held here (not in rows the lazy stack recycles) so they survive streaming.
+    @State private var expanded = Set<Int>()
 
     private var statusText: String {
         if model.disconnected { return "Disconnected" }
@@ -502,11 +504,18 @@ struct ChatView: View {
                         .buttonStyle(IslandButtonStyle())
                         .frame(maxWidth: .infinity)
                     }
-                    ForEach(model.planVisibleEntries) { e in
-                        if e.kind == "plan", let plan = model.plans.first(where: { $0.entryIndex == e.index }) {
-                            InlinePlan(model: model, plan: plan)
-                        } else {
-                            EntryView(entry: e, needsApproval: needsApproval, signIn: e.status == "signedOut" && e.index == model.entries.last?.index && model.chatStatus != "running" ? model.signIn : nil).transition(.rise(reduceMotion: reduceMotion))
+                    ForEach(ChatLine.fold(model.planVisibleEntries), id: \.id) { row in
+                        switch row {
+                        case .commands(let run):
+                            CommandGroupRow(entries: run, expanded: $expanded).transition(.rise(reduceMotion: reduceMotion))
+                        case .single(let e):
+                            if e.kind == "plan", let plan = model.plans.first(where: { $0.entryIndex == e.index }) {
+                                InlinePlan(model: model, plan: plan)
+                            } else if e.kind == "tool", let task = e.task {
+                                SubagentCard(entry: e, task: task, expanded: $expanded).transition(.rise(reduceMotion: reduceMotion))
+                            } else {
+                                EntryView(entry: e, needsApproval: needsApproval, expanded: $expanded, signIn: e.status == "signedOut" && e.index == model.entries.last?.index && model.chatStatus != "running" ? model.signIn : nil).transition(.rise(reduceMotion: reduceMotion))
+                            }
                         }
                     }
                     if let approval = model.chatApproval {
@@ -539,6 +548,7 @@ struct ChatView: View {
             .onPreferenceChange(BottomKey.self) { y in if y <= viewport + 40 { follow = true } }
             .onChange(of: model.entries) { scrollToEnd(proxy) }
             .onChange(of: model.chatStatus) { scrollToEnd(proxy) }
+            .onChange(of: model.chat?.id) { expanded.removeAll() }
             .onChange(of: reduceMotion) { _, reduced in
                 // Retarget an in-flight Latest scroll immediately when motion is disabled.
                 if reduced { scrollToEnd(proxy) }
@@ -765,6 +775,7 @@ struct DiskAccessBanner: View {
 private struct EntryView: View {
     let entry: ChatEntry
     let needsApproval: Bool
+    @Binding var expanded: Set<Int>
     var signIn: (() -> Void)?
 
     var body: some View {
@@ -798,7 +809,7 @@ private struct EntryView: View {
         case "assistant":
             AssistantText(text: entry.text)
         case "tool":
-            ToolRow(entry: entry, needsApproval: needsApproval)
+            ToolRow(entry: entry, needsApproval: needsApproval, expanded: $expanded)
         case "error":
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(secondary)
@@ -973,22 +984,18 @@ private struct ToolRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let entry: ChatEntry
     let needsApproval: Bool
-    @State private var open = false
+    @Binding var expanded: Set<Int>
 
+    private var open: Bool { expanded.isOpen([entry.index]) }
     private var waiting: Bool { entry.status == "running" && needsApproval }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(Motion.detail(reduceMotion: reduceMotion)) { open.toggle() }
+                withAnimation(Motion.detail(reduceMotion: reduceMotion)) { expanded.toggle([entry.index]) }
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: reduceMotion && open ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .rotationEffect(.degrees(open && !reduceMotion ? 90 : 0))
-                        .animation(nil, value: reduceMotion)
-                        .foregroundStyle(muted)
-                        .frame(width: 10)
+                    DisclosureChevron(open: open)
                     Text(entry.name.isEmpty ? "Tool" : entry.name)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(ink)
@@ -1017,28 +1024,13 @@ private struct ToolRow: View {
             .accessibilityHint(open ? "Hides details" : "Shows details")
             if open {
                 VStack(alignment: .leading, spacing: 6) {
-                    if !entry.input.isEmpty { detail("Input", entry.input) }
-                    if !entry.output.isEmpty { detail("Output", entry.output) }
+                    if !entry.input.isEmpty { DetailBlock(label: "Input", text: entry.input) }
+                    if !entry.output.isEmpty { DetailBlock(label: "Output", text: entry.output) }
                     if entry.input.isEmpty && entry.output.isEmpty { Text("No details yet").font(.system(size: 11)).foregroundStyle(muted) }
                 }
                 .padding(.leading, 17)
                 .transition(.opacity)
             }
-        }
-    }
-
-    private func detail(_ label: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.system(size: 10, weight: .medium)).foregroundStyle(muted)
-            ScrollView {
-                Text(text)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ink)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 140)
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

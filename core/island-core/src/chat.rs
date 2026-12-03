@@ -141,14 +141,54 @@ pub struct Entry {
     /// Edit/MultiEdit/Write rows: lines the change adds and removes.
     pub added: usize,
     pub removed: usize,
+    /// Tool rows that hand work to another agent: what the provider has reported about that work.
+    pub task: Option<Delegation>,
     pub rev: u64,
     #[serde(skip)]
     key: String,
 }
 
+/// A delegated task. `state` is only what the provider reported, never inferred from the spawn call alone.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Delegation {
+    pub title: String,
+    /// The subagent type Claude named, or the agent path Codex reported; empty when neither did.
+    pub agent: String,
+    pub prompt: String,
+    /// "running" | "launched" (spawn confirmed, task still going) | "completed" | "failed" | "interrupted".
+    pub state: &'static str,
+    pub result: String,
+    #[serde(skip)]
+    background: bool,
+}
+
+impl Delegation {
+    fn new(state: &'static str) -> Self {
+        Delegation { title: String::new(), agent: String::new(), prompt: String::new(), state, result: String::new(), background: false }
+    }
+}
+
+/// Claude's delegation tool, named `Task` before it became `Agent`.
+fn is_claude_delegation(name: &str) -> bool { matches!(name, "Agent" | "Task") }
+
+/// "/root/activity_standards_review" reads as "Activity standards review".
+fn title_from_path(path: &str) -> String {
+    let leaf = path.rsplit('/').next().unwrap_or(path).replace(['_', '-'], " ");
+    let mut c = leaf.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// The text between `<name>` and `</name>`, for the few tags of a Claude task notification.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+    let start = text.find(&open)? + open.len();
+    let end = start + text[start..].find(&close)?;
+    Some(text[start..end].trim())
+}
+
 impl Entry {
     fn new(kind: &'static str, text: &str) -> Self {
-        Entry { kind, text: text.into(), name: String::new(), input: String::new(), output: String::new(), status: "done", caption: String::new(), images: 0, added: 0, removed: 0, rev: 0, key: String::new() }
+        Entry { kind, text: text.into(), name: String::new(), input: String::new(), output: String::new(), status: "done", caption: String::new(), images: 0, added: 0, removed: 0, task: None, rev: 0, key: String::new() }
     }
 }
 
@@ -255,6 +295,15 @@ impl Transcript {
         let e = self.touch(i);
         e.name = name.into();
         e.input = summarize(input);
+        if is_claude_delegation(name) {
+            let t = e.task.get_or_insert_with(|| Delegation::new("running"));
+            if let Some(d) = input["description"].as_str().or(input["prompt"].as_str()) {
+                t.title = truncate(d.lines().next().unwrap_or_default(), 120);
+            }
+            if let Some(a) = input["subagent_type"].as_str() { t.agent = a.into() }
+            if let Some(p) = input["prompt"].as_str() { t.prompt = truncate(p, OUTPUT_LIMIT) }
+            t.background |= input["run_in_background"] == true;
+        }
         // Count once, from the full input, before the tool runs (Write diffs against the file on disk).
         if e.added + e.removed == 0 && !input.is_null() {
             if let Some(d) = crate::diff::preview(name, input) {
@@ -268,7 +317,63 @@ impl Transcript {
             let e = self.touch(i);
             e.output = truncate(output, OUTPUT_LIMIT);
             e.status = if failed { "error" } else { "done" };
+            if let Some(t) = e.task.as_mut() {
+                // A synchronous Agent call returns the delegate's own report, so its result is the completion.
+                // A background launch only confirms the spawn; its notification reports the end.
+                if failed {
+                    (t.state, t.result) = ("failed", e.output.clone());
+                } else if t.background || output.starts_with("Async agent launched") {
+                    t.state = "launched";
+                } else {
+                    (t.state, t.result) = ("completed", e.output.clone());
+                }
+            }
         }
+    }
+
+    /// A background Claude task reported how it ended, in a queued `<task-notification>`.
+    fn task_notification(&mut self, text: &str) {
+        let (Some(id), Some(status)) = (tag(text, "tool-use-id"), tag(text, "status")) else { return };
+        let Some(i) = self.find(id).filter(|&i| self.entries[i].task.is_some()) else { return };
+        let summary = tag(text, "summary").unwrap_or_default().to_string();
+        let e = self.touch(i);
+        let Some(t) = e.task.as_mut() else { return };
+        match status {
+            "completed" => (t.state, e.status, t.result) = ("completed", "done", summary),
+            "failed" | "killed" | "error" => (t.state, e.status, t.result) = ("failed", "error", summary),
+            _ => {}
+        }
+    }
+
+    /// A Codex subagent as the provider reports it, keyed by its thread so start and end land on one row.
+    /// `kind` is "started", "interacted", "interrupted" or "completed" (a SubAgentActivity), or an agent status.
+    fn subagent(&mut self, thread: &str, path: &str, kind: &str, result: &str) {
+        let state = match kind {
+            "started" | "running" | "pendingInit" | "pending_init" => "running",
+            "completed" => "completed",
+            "interrupted" => "interrupted",
+            "errored" | "failed" | "notFound" | "not_found" => "failed",
+            _ => return,
+        };
+        let key = format!("agent:{thread}");
+        let i = self.find(&key).unwrap_or_else(|| {
+            let mut e = Entry::new("tool", "");
+            e.key = key;
+            e.name = "subagent".into();
+            e.task = Some(Delegation::new("running"));
+            self.push(e)
+        });
+        let e = self.touch(i);
+        let Some(t) = e.task.as_mut() else { return };
+        if t.state == "completed" && state == "running" { return }
+        if !path.is_empty() {
+            t.title = title_from_path(path);
+            t.agent = path.into();
+            e.input = path.into();
+        }
+        if !result.is_empty() { t.result = truncate(result, OUTPUT_LIMIT) }
+        t.state = state;
+        e.status = match state { "running" => "running", "completed" => "done", _ => "error" };
     }
 
     /// Fold one line of `claude -p --output-format stream-json --include-partial-messages`.
@@ -363,6 +468,21 @@ impl Transcript {
                 self.tool(id, "edit", &json!({"path": paths.join(", ")}));
                 self.tool_result(id, "", item["status"] == "failed");
             }
+            (Some("item.started" | "item.completed"), Some("collab_tool_call")) => {
+                // ponytail: shape follows Codex's app-server CollabAgentToolCall; not yet seen in a live `exec --json` run.
+                let failed = item["status"] == "failed";
+                for thread in item["receiver_thread_ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let state = &item["agents_states"][thread];
+                    let reported = state["status"].as_str().unwrap_or(if failed { "failed" } else { "running" });
+                    self.subagent(thread, "", reported, state["message"].as_str().unwrap_or_default());
+                    if let Some(p) = item["prompt"].as_str().filter(|_| item["tool"] == "spawn_agent") {
+                        if let Some(t) = self.find(&format!("agent:{thread}")).and_then(|i| self.entries[i].task.as_mut()) {
+                            if t.prompt.is_empty() { t.prompt = truncate(p, OUTPUT_LIMIT) }
+                            if t.title.is_empty() { t.title = truncate(p.lines().next().unwrap_or_default(), 120) }
+                        }
+                    }
+                }
+            }
             (Some("turn.failed"), _) => self.error(v["error"]["message"].as_str().unwrap_or("The turn failed.")),
             (Some("error"), _) => self.error(v["message"].as_str().unwrap_or("The agent reported an error.")),
             _ => {}
@@ -392,6 +512,7 @@ impl Transcript {
                 let wrapper = |t: &str| ["<command-", "<local-command", "<task-notification", "<system-reminder", "<bash-", "Caveat:"].iter().any(|w| t.trim_start().starts_with(w));
                 let text: Vec<&str> = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).filter(|t| !wrapper(t)).collect();
                 let images = blocks.iter().filter(|b| b["type"] == "image").count();
+                for t in blocks.iter().filter_map(|b| b["text"].as_str()).filter(|t| t.trim_start().starts_with("<task-notification")) { self.task_notification(t) }
                 if !text.is_empty() || images > 0 { self.user(&text.join("\n\n"), String::new(), images) }
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
                     self.tool_result(b["tool_use_id"].as_str().unwrap_or_default(), &result_text(&b["content"]), b["is_error"] == true);
@@ -445,6 +566,9 @@ impl Transcript {
                     Some("McpToolCall") => {
                         self.tool(&key, it["tool"].as_str().unwrap_or("tool"), &it["arguments"]);
                         self.tool_result(&key, &result_text(&it["result"]["content"]), it["status"] == "failed");
+                    }
+                    Some("SubAgentActivity") => {
+                        self.subagent(it["agent_thread_id"].as_str().unwrap_or_default(), it["agent_path"].as_str().unwrap_or_default(), it["kind"].as_str().unwrap_or_default(), "")
                     }
                     Some("Plan") => return it["text"].as_str().map(str::to_string),
                     _ => {}
@@ -1142,4 +1266,82 @@ impl Chats {
         Ok(())
     }
 
+}
+
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+
+    fn claude(t: &mut Transcript, v: Value) { t.apply_claude_file(&v); }
+
+    fn task(t: &Transcript, i: usize) -> &Delegation { t.entries[i].task.as_ref().unwrap() }
+
+    fn spawn(id: &str, extra: Value) -> Value {
+        let mut input = json!({"description": "Read the skill repo", "subagent_type": "web-fetch", "prompt": "Fetch it.\nSummarise."});
+        input.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({"type": "assistant", "uuid": "a", "message": {"content": [{"type": "tool_use", "id": id, "name": "Agent", "input": input}]}})
+    }
+
+    fn result(id: &str, text: &str, err: bool) -> Value {
+        json!({"type": "user", "uuid": "u", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": err}]}})
+    }
+
+    #[test]
+    fn claude_agent_is_running_until_its_report_returns() {
+        let mut t = Transcript::default();
+        claude(&mut t, spawn("t1", json!({})));
+        assert_eq!((task(&t, 0).state, task(&t, 0).title.as_str(), task(&t, 0).agent.as_str()), ("running", "Read the skill repo", "web-fetch"));
+        claude(&mut t, result("t1", "Found three steps.", false));
+        assert_eq!((task(&t, 0).state, task(&t, 0).result.as_str()), ("completed", "Found three steps."));
+        assert_eq!(t.entries[0].status, "done");
+    }
+
+    #[test]
+    fn claude_background_launch_is_not_completion_until_notified() {
+        let mut t = Transcript::default();
+        claude(&mut t, spawn("t1", json!({"run_in_background": true})));
+        claude(&mut t, result("t1", "Async agent launched successfully.", false));
+        assert_eq!(task(&t, 0).state, "launched");
+        let note = "<task-notification>\n<task-id>x</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Read\" completed</summary>\n</task-notification>";
+        claude(&mut t, json!({"type": "user", "uuid": "n", "message": {"content": note}}));
+        assert_eq!((task(&t, 0).state, task(&t, 0).result.as_str()), ("completed", "Agent \"Read\" completed"));
+        assert_eq!(t.entries.len(), 1, "a notification is not a user message");
+    }
+
+    #[test]
+    fn claude_agent_failure_and_other_tools_stay_plain() {
+        let mut t = Transcript::default();
+        claude(&mut t, spawn("t1", json!({})));
+        claude(&mut t, result("t1", "boom", true));
+        assert_eq!((task(&t, 0).state, t.entries[0].status), ("failed", "error"));
+        claude(&mut t, json!({"type": "assistant", "uuid": "b", "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls"}}]}}));
+        assert!(t.entries[1].task.is_none());
+    }
+
+    fn activity(kind: &str) -> Value {
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "SubAgentActivity", "id": "x", "kind": kind, "agent_thread_id": "th1", "agent_path": "/root/standards_review"}}})
+    }
+
+    #[test]
+    fn codex_subagent_start_and_completion_share_one_row() {
+        let mut t = Transcript::default();
+        t.apply_codex_file(&activity("started"));
+        assert_eq!((task(&t, 0).state, task(&t, 0).title.as_str(), t.entries[0].status), ("running", "Standards review", "running"));
+        t.apply_codex_file(&activity("interacted"));
+        t.apply_codex_file(&activity("completed"));
+        t.apply_codex_file(&activity("started"));
+        assert_eq!(t.entries.len(), 1);
+        assert_eq!((task(&t, 0).state, t.entries[0].status), ("completed", "done"));
+    }
+
+    #[test]
+    fn codex_live_spawn_reports_the_delegates_own_status() {
+        let mut t = Transcript::default();
+        let item = |status: &str, agent: &str| json!({"type": "item.completed", "item": {"id": "c1", "type": "collab_tool_call", "tool": "spawn_agent", "status": status,
+            "prompt": "Review the diff", "receiver_thread_ids": ["th9"], "agents_states": {"th9": {"status": agent, "message": "ok"}}}});
+        t.apply_codex(&item("completed", "running"));
+        assert_eq!((task(&t, 0).state, task(&t, 0).title.as_str()), ("running", "Review the diff"));
+        t.apply_codex(&item("completed", "completed"));
+        assert_eq!((task(&t, 0).state, task(&t, 0).result.as_str()), ("completed", "ok"));
+    }
 }
