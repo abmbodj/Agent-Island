@@ -144,6 +144,7 @@ struct ChatTranscript: Decodable {
     var handoffError: String?
     var question: ChatQuestionSet?
     var queuedMessages: [QueuedChatMessage]?
+    var queuePaused: Bool?
     var canSteer: Bool?
     var steerError: String?
     /// Plans, question, approval and the queue are left out when they match the requested revision.
@@ -613,6 +614,7 @@ extension PanelModel {
             transcriptMeta = ""
             chatStatus = c.status
             queuedMessages = []
+            chatQueuePaused = false
             canSteerChat = false
             chatSteerError = nil
             chatError = nil
@@ -638,6 +640,7 @@ extension PanelModel {
             loadingChat = false
             chat = nil
             queuedMessages = []
+            chatQueuePaused = false
             canSteerChat = false
             chatSteerError = nil
             replySettings = nil
@@ -916,6 +919,7 @@ extension PanelModel {
             if chatQuestion != t.question { chatQuestion = t.question; questionPicks = [:] }
         }
         if let messages = t.queuedMessages, messages != queuedMessages { queuedMessages = messages }
+        if let paused = t.queuePaused, paused != chatQueuePaused { chatQueuePaused = paused }
         if let canSteer = t.canSteer {
             if canSteerChat != canSteer { canSteerChat = canSteer }
             if chatSteerError != t.steerError { chatSteerError = t.steerError }

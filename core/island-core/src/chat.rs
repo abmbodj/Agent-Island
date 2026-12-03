@@ -666,6 +666,8 @@ struct State {
     /// The last turn as asked, replayed after signing in.
     retry: Option<Retry>,
     queued: VecDeque<QueuedMessage>,
+    queue_paused: bool,
+    launching_queued: Option<QueuedLaunch>,
     next_message_id: u64,
     /// External sessions: their transcript file.
     history: Option<History>,
@@ -735,6 +737,12 @@ struct Steering {
     turn_id: Option<String>,
 }
 
+struct QueuedLaunch {
+    message_id: u64,
+    caption: String,
+    claude_uuid: Option<String>,
+}
+
 impl QueuedMessage {
     fn bytes(text: &str, images: &[Image]) -> usize {
         text.len() + images.iter().map(|image| image.data.len()).sum::<usize>()
@@ -763,14 +771,37 @@ fn message_uuid() -> Result<String, String> {
 }
 
 impl State {
+    fn sending_queued(&self, message_id: u64) -> bool {
+        self.steering.as_ref().is_some_and(|s| s.message_id == message_id)
+            || self.launching_queued.as_ref().is_some_and(|s| s.message_id == message_id)
+    }
+
+    fn take_queued(&mut self, message_id: u64) -> Option<QueuedMessage> {
+        let index = self.queued.iter().position(|message| message.id == message_id)?;
+        let message = self.queued.remove(index);
+        if self.queued.is_empty() { self.queue_paused = false; }
+        message
+    }
+
+    fn accept_queued_launch(&mut self) {
+        if let Some(launch) = self.launching_queued.take() {
+            if let Some(message) = self.take_queued(launch.message_id) {
+                self.plans.supersede_ready();
+                self.transcript.user(&message.text, launch.caption, message.images.len());
+                if self.planning_start.is_some() {
+                    self.planning_start = Some(self.transcript.entries.len());
+                }
+            }
+        }
+    }
+
     fn acknowledge_steer(&mut self, acknowledgment: &Value, error: Option<&str>) {
         let Some(pending) = self.steering.as_ref().filter(|s| &s.acknowledgment == acknowledgment) else { return };
         let message_id = pending.message_id;
         self.steering = None;
         if let Some(error) = error {
             self.steer_error = Some(format!("Could not steer this turn: {}", truncate(error, STDERR_LIMIT)));
-        } else if let Some(index) = self.queued.iter().position(|m| m.id == message_id) {
-            let message = self.queued.remove(index).unwrap();
+        } else if let Some(message) = self.take_queued(message_id) {
             self.transcript.user(&message.text, String::new(), message.images.len());
         }
     }
@@ -805,6 +836,8 @@ fn codex_message(g: &mut State, value: &Value, session: Option<&str>, text: &str
                 _ => {
                     let turn = value["result"]["turn"]["id"].as_str().ok_or("Codex did not return a turn ID.")?;
                     g.codex_turn = Some(turn.into());
+                    drop(stdin);
+                    g.accept_queued_launch();
                 }
             }
         }
@@ -1023,7 +1056,7 @@ impl Chats {
             title,
             external,
             commands: self.commands.clone(),
-            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, pid: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, codex_turn: None, steering: None, steer_error: None, question: None, approval: None, executing_plan: false, retry: None, queued: VecDeque::new(), next_message_id: 0, history: None }),
+            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, pid: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, codex_turn: None, steering: None, steer_error: None, question: None, approval: None, executing_plan: false, retry: None, queued: VecDeque::new(), queue_paused: false, launching_queued: None, next_message_id: 0, history: None }),
         });
         chat
     }
@@ -1086,12 +1119,10 @@ impl Chats {
     pub fn remove_queued(&self, id: u64, message_id: u64) -> Result<(), String> {
         let chat = self.get(id)?;
         let mut g = chat.lock();
-        if g.steering.as_ref().is_some_and(|s| s.message_id == message_id) {
+        if g.sending_queued(message_id) {
             return Err("That message is being sent.".into());
         }
-        let index = g.queued.iter().position(|message| message.id == message_id)
-            .ok_or("That message is no longer queued.")?;
-        g.queued.remove(index);
+        g.take_queued(message_id).ok_or("That message is no longer queued.")?;
         g.steer_error = None;
         Ok(())
     }
@@ -1101,6 +1132,7 @@ impl Chats {
         let mut g = chat.lock();
         if g.transcript.is_signed_out() { return Err("Sign in to send queued messages.".into()); }
         if g.handoff.is_some() { return Err("This chat is open in another app.".into()); }
+        if g.sending_queued(message_id) { return Err("That message is already being sent.".into()); }
         let index = g.queued.iter().position(|message| message.id == message_id)
             .ok_or("That message is no longer queued.")?;
         if g.status == Status::Running {
@@ -1137,9 +1169,15 @@ impl Chats {
             });
             return Ok(());
         }
-        g.steer_error = None;
-        let message = g.queued.remove(index).unwrap();
-        Self::turn_locked(tools, &chat, g, &message.text, message.images, message.settings, None)
+        Self::launch_queued(tools, &chat, g, index)
+    }
+
+    fn launch_queued(tools: &Tools, chat: &Arc<Chat>, mut g: MutexGuard<'_, State>, index: usize) -> Result<(), String> {
+        let message = &g.queued[index];
+        let (text, images, settings) = (message.text.clone(), message.images.clone(), message.settings.clone());
+        let claude_uuid = (chat.agent == "claude").then(message_uuid).transpose()?;
+        g.launching_queued = Some(QueuedLaunch { message_id: message.id, caption: String::new(), claude_uuid });
+        Self::turn_locked(tools, chat, g, &text, images, settings, None)
     }
 
     /// Answer the open AskUserQuestion (`answers` maps each question to its chosen label), or decline with None.
@@ -1328,7 +1366,8 @@ impl Chats {
             "plans": g.plans.documents(),
             "question": g.question.as_ref().map(|q| &q.input),
             "approval": g.approval.as_ref().map(|a| json!({"requestId":a.request_id,"tool":a.tool,"detail":serde_json::to_string_pretty(&a.input).unwrap_or_default()})),
-            "queuedMessages": g.queued.iter().map(|m| m.summary(g.steering.as_ref().is_some_and(|s| s.message_id == m.id))).collect::<Vec<_>>(),
+            "queuedMessages": g.queued.iter().map(|m| m.summary(g.sending_queued(m.id))).collect::<Vec<_>>(),
+            "queuePaused": g.queue_paused,
             "steerError": g.steer_error,
             "canSteer": g.status == Status::Running && !g.stopping && g.stdin.is_some() && g.steering.is_none()
                 && (chat.agent == "claude" || g.codex_turn.is_some()),
@@ -1342,7 +1381,7 @@ impl Chats {
         drop(g);
         let revision = revision_of(&held);
         if meta != Some(revision.as_str()) {
-            for key in ["plans", "question", "approval", "queuedMessages", "steerError", "canSteer"] { response[key] = held[key].clone() }
+            for key in ["plans", "question", "approval", "queuedMessages", "queuePaused", "steerError", "canSteer"] { response[key] = held[key].clone() }
         }
         response["metaRevision"] = json!(revision);
         response["entries"] = Value::Array(entries.into_iter().map(|(index, entry)| {
@@ -1423,7 +1462,7 @@ impl Chats {
     fn turn_locked(tools: &Tools, chat: &Arc<Chat>, mut g: MutexGuard<'_, State>, text: &str, images: Vec<Image>, mut settings: Settings, decision: Option<(u64, &str, &str)>) -> Result<(), String> {
         let retry = Retry { text: text.into(), images: images.clone(), settings: settings.clone(), decision: decision.map(|(v, a, f)| (v, a.into(), f.into())) };
         let mut text = text.to_string();
-        let session = {
+        let (session, queued_uuid) = {
             if g.handoff.is_some() {
                 return Err("Continue this chat in its handoff destination, or cancel the queued handoff.".into());
             }
@@ -1444,7 +1483,7 @@ impl Chats {
                     text = format!("Revise plan version {version}. Stay in planning mode; do not implement.\n\nReviewed plan:\n{markdown}\n\nFeedback:\n{feedback}");
                 }
             }
-            if decision.is_none() { g.plans.supersede_ready(); }
+            if decision.is_none() && g.launching_queued.is_none() { g.plans.supersede_ready(); }
             if settings.mode.as_deref() == Some("plan") && g.last.as_ref().is_some_and(|s| s.mode.as_deref() != Some("plan")) {
                 g.previous_mode = g.last.as_ref().and_then(|s| s.mode.clone());
             }
@@ -1455,7 +1494,13 @@ impl Chats {
                 (Some(_), c) if c.is_empty() => "Default".to_string(),
                 (_, c) => c,
             };
-            g.transcript.user(if decision.is_some_and(|(_, a, _)| a == "implement") { "Implement the plan." } else { &text }, caption, images.len());
+            let queued_uuid = if let Some(launch) = g.launching_queued.as_mut() {
+                launch.caption = caption;
+                launch.claude_uuid.clone()
+            } else {
+                g.transcript.user(if decision.is_some_and(|(_, a, _)| a == "implement") { "Implement the plan." } else { &text }, caption, images.len());
+                None
+            };
             g.planning_start = None;
             g.native_plan = None;
             if chat.agent == "claude" && settings.mode.as_deref() == Some("plan") {
@@ -1469,7 +1514,7 @@ impl Chats {
             g.steer_error = None;
             g.stopping = false;
             g.status = Status::Running;
-            g.transcript.session_id.clone()
+            (g.transcript.session_id.clone(), queued_uuid)
         };
         drop(g);
         let spawned = command(tools, &chat.agent, &chat.cwd, session.as_deref(), &settings).and_then(|mut c| {
@@ -1483,6 +1528,14 @@ impl Chats {
             Ok(c) => c,
             Err(e) => {
                 let mut g = chat.lock();
+                if g.launching_queued.take().is_some() {
+                    g.steer_error = Some(format!("Could not send queued message: {e}"));
+                    g.queue_paused = true;
+                    g.status = Status::Idle;
+                    g.planning_start = None;
+                    g.plans.finish(None);
+                    return Ok(());
+                }
                 g.transcript.error(&e);
                 g.error = Some(e.clone());
                 g.status = Status::Failed;
@@ -1511,7 +1564,8 @@ impl Chats {
             });
             let mut protocol_error = None;
             if let Some(w) = stdin.as_mut() {
-                let first = if chat.agent == "codex" { codex::initialize() } else { claude_message(&text, &images) };
+                let mut first = if chat.agent == "codex" { codex::initialize() } else { claude_message(&text, &images) };
+                if let Some(uuid) = &queued_uuid { first["uuid"] = json!(uuid); }
                 if let Err(error) = codex::write(w, &first) {
                     protocol_error = Some(error.to_string());
                     stdin = None;
@@ -1541,7 +1595,11 @@ impl Chats {
                         }
                     }
                 } else if v["type"] == "user" && v["isReplay"] == true {
-                    g.acknowledge_steer(&v["uuid"], None);
+                    if queued_uuid.as_deref().is_some_and(|uuid| v["uuid"] == uuid) {
+                        g.accept_queued_launch();
+                    } else {
+                        g.acknowledge_steer(&v["uuid"], None);
+                    }
                     continue;
                 }
                 if matches!(v["type"].as_str(), Some("control_request" | "control_cancel_request")) {
@@ -1582,6 +1640,9 @@ impl Chats {
             if g.steering.take().is_some() && !g.stopping {
                 g.steer_error = Some("The agent ended before acknowledging the follow-up.".into());
             }
+            if g.launching_queued.take().is_some() && !g.stopping {
+                g.steer_error = Some("The agent ended before accepting the queued message.".into());
+            }
             g.question = None;
             g.approval = None;
             g.executing_plan = false;
@@ -1611,10 +1672,10 @@ impl Chats {
             } else {
                 g.status = Status::Idle;
             }
-            if turn_success && finished && code == Some(0) && !g.stopping && g.handoff.is_none() && g.steer_error.is_none() {
-                if let Some(message) = g.queued.pop_front() {
-                    let _ = Self::turn_locked(&tools, &chat, g, &message.text, message.images, message.settings, None);
-                }
+            let completed = turn_success && finished && code == Some(0) && !g.stopping && g.steer_error.is_none();
+            if !completed && !g.queued.is_empty() { g.queue_paused = true; }
+            if completed && !g.queue_paused && g.handoff.is_none() && !g.queued.is_empty() {
+                let _ = Self::launch_queued(&tools, &chat, g, 0);
             }
         });
         Ok(())

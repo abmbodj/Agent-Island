@@ -254,7 +254,7 @@ struct Composer: View {
 
     private var messageQueue: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text(running ? "Queued messages" : "Queued messages paused")
+            Text(running && !model.chatQueuePaused ? "Queued messages" : "Queued messages paused")
                 .font(TextStyle.meta)
                 .foregroundStyle(secondary)
             ForEach(model.queuedMessages) { message in

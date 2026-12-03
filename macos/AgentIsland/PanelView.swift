@@ -118,6 +118,7 @@ final class PanelModel: ObservableObject {
     var usageReadAt: [String: Date] = [:]
     @Published var chatStatus = "idle"
     @Published var queuedMessages: [QueuedChatMessage] = []
+    @Published var chatQueuePaused = false
     @Published var canSteerChat = false
     @Published var chatSteerError: String?
     @Published var chatError: String?

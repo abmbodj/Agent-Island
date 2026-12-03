@@ -54,6 +54,16 @@ fn wait_for(chats: &Chats, id: u64, status: &str) -> Value {
     }
 }
 
+fn wait_for_steering(chats: &Chats, id: u64, ready: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let t = chats.transcript(id, 0).unwrap();
+        if t["canSteer"] == true && ready(&t) { return t; }
+        assert!(t["status"] == "running" && Instant::now() < deadline, "agent did not become ready for steering: {t}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn kinds(t: &Value) -> Vec<String> {
     t["entries"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect()
 }
@@ -243,6 +253,48 @@ esac"#;
 }
 
 #[test]
+fn a_successful_recovery_reply_does_not_release_a_paused_queue() {
+    let script = r#"case "$thread" in
+    *thread/resume*) finish;;
+    *) while [ ! -f release ]; do sleep 0.02; done
+       fail;;
+esac"#;
+    let (tools, root) = codex_fixture("queue-recovery", "queue-session", script);
+    let chats = Chats::default();
+    let id = chats.start(&tools, "codex", root.to_str().unwrap(), "initial", vec![], Settings::default()).unwrap();
+    chats.submit(&tools, id, "hold for review", vec![], Settings::default()).unwrap();
+    std::fs::write(root.join("release"), "").unwrap();
+    wait_for(&chats, id, "idle");
+    chats.submit(&tools, id, "try something else", vec![], Settings::default()).unwrap();
+    let recovered = wait_for(&chats, id, "idle");
+    assert_eq!(recovered["queuedMessages"][0]["preview"], "hold for review");
+    assert_eq!(kinds(&recovered), ["user", "error", "user"]);
+    assert_eq!(recovered["entries"][2]["text"], "try something else");
+}
+
+#[test]
+fn a_queued_message_survives_when_its_agent_cannot_launch() {
+    let script = r#"while [ ! -f release ]; do sleep 0.02; done
+finish"#;
+    let (tools, root) = codex_fixture("queue-launch", "queue-session", script);
+    let chats = Chats::default();
+    let id = chats.start(&tools, "codex", root.to_str().unwrap(), "initial", vec![], Settings::default()).unwrap();
+    wait_for_steering(&chats, id, |_| true);
+    chats.submit(&tools, id, "save this", vec![], Settings::default()).unwrap();
+    std::fs::remove_file(root.join("bin/codex")).unwrap();
+    std::fs::write(root.join("release"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let paused = loop {
+        let t = chats.transcript(id, 0).unwrap();
+        if t["status"] != "running" { break t; }
+        assert!(Instant::now() < deadline, "queued launch did not settle: {t}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(paused["queuedMessages"][0]["preview"], "save this");
+    assert_eq!(kinds(&paused), ["user"]);
+}
+
+#[test]
 fn send_now_steers_the_active_codex_turn() {
     let script = r#"set -e
 IFS= read -r init
@@ -262,13 +314,7 @@ echo '{"method":"turn/completed","params":{"threadId":"same-thread","turn":{"id"
     let (tools, root) = fixture("steer-codex", &[("codex", script)]);
     let chats = Chats::default();
     let id = chats.start(&tools, "codex", root.to_str().unwrap(), "initial", vec![], Settings::default()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let t = chats.transcript(id, 0).unwrap();
-        if t["entries"][1]["text"] == "Working" { break; }
-        assert!(Instant::now() < deadline, "Codex did not start its turn: {t}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_for_steering(&chats, id, |t| t["entries"][1]["text"] == "Working");
     chats.submit(&tools, id, "change direction", vec![], Settings::default()).unwrap();
     let queued = chats.transcript(id, 0).unwrap();
     let message_id = queued["queuedMessages"][0]["id"].as_u64().unwrap();
@@ -299,13 +345,8 @@ echo '{"id":4,"error":{"code":-32600,"message":"No active turn"}}'"#;
     let chats = Chats::default();
     let id = chats.start(&tools, "codex", root.to_str().unwrap(), "initial", vec![], Settings::default()).unwrap();
     chats.submit(&tools, id, "keep this", vec![], Settings::default()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let message_id = loop {
-        let t = chats.transcript(id, 0).unwrap();
-        if t["canSteer"] == true { break t["queuedMessages"][0]["id"].as_u64().unwrap(); }
-        assert!(Instant::now() < deadline, "Codex did not start its turn: {t}");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let ready = wait_for_steering(&chats, id, |_| true);
+    let message_id = ready["queuedMessages"][0]["id"].as_u64().unwrap();
     chats.send_queued(&tools, id, message_id).unwrap();
     let paused = wait_for(&chats, id, "idle");
     assert_eq!(kinds(&paused), ["user"]);
@@ -331,13 +372,8 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"same-c
     let chats = Chats::default();
     let id = chats.start(&tools, "claude", root.to_str().unwrap(), "initial", vec![], Settings::default()).unwrap();
     chats.submit(&tools, id, "change direction", vec![], Settings::default()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let message_id = loop {
-        let t = chats.transcript(id, 0).unwrap();
-        if t["sessionId"] == "same-chat" && t["canSteer"] == true { break t["queuedMessages"][0]["id"].as_u64().unwrap(); }
-        assert!(Instant::now() < deadline, "Claude did not start its turn: {t}");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let ready = wait_for_steering(&chats, id, |t| t["sessionId"] == "same-chat");
+    let message_id = ready["queuedMessages"][0]["id"].as_u64().unwrap();
     chats.send_queued(&tools, id, message_id).unwrap();
     let sent = wait_for(&chats, id, "idle");
     let forwarded: Value = serde_json::from_slice(&std::fs::read(root.join("follow-up.json")).unwrap()).unwrap();
