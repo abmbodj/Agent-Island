@@ -344,6 +344,7 @@ impl Transcript {
         match status {
             "completed" => (t.state, e.status, t.result) = ("completed", "done", summary),
             "failed" | "killed" | "error" => (t.state, e.status, t.result) = ("failed", "error", summary),
+            "stopped" => (t.state, e.status, t.result) = ("interrupted", "error", summary),
             _ => {}
         }
     }
@@ -1368,6 +1369,8 @@ mod delegation_followup_tests {
         assert_eq!(t.entries[0].task.as_ref().unwrap().state, "launched");
         t.apply_claude(&json!({"type": "system", "subtype": "task_notification", "tool_use_id": "t1", "status": "completed", "summary": "done"}));
         assert_eq!(t.entries[0].task.as_ref().unwrap().state, "completed");
+        t.task_notification("<tool-use-id>t1</tool-use-id><status>stopped</status>");
+        assert_eq!(t.entries[0].task.as_ref().unwrap().state, "interrupted");
     }
 
     #[test]
