@@ -307,6 +307,8 @@ pub struct Store {
     pub desktop_sessions: Option<PathBuf>,
     /// The identity-level view of the sessions last handed out to be written to disk.
     sessions_saved: String,
+    /// When that was last written; a quiet spell still refreshes it so saved process ids stay trusted.
+    sessions_saved_at: Millis,
 }
 
 /// What survives a restart of the island: enough to list the session and jump to it again.
@@ -344,6 +346,8 @@ struct SavedSessions {
 }
 
 /// A saved process id is only trusted for this long; after that the number may belong to something else.
+/// How long unchanged sessions go before the file is written again, to refresh its `saved_at`.
+const SAVED_REFRESH: Millis = 60 * 60_000;
 const SAVED_PID_TRUST: Millis = 12 * 60 * 60_000;
 
 /// Withdraw every pending item, releasing waiting hooks with an empty (no-decision) reply.
@@ -1023,10 +1027,11 @@ impl Store {
     /// Activity text and timestamps change with every tool call, so they never trigger a write by themselves.
     pub fn sessions_to_save(&mut self, now: Millis) -> Option<String> {
         let key = serde_json::to_string(&self.saved_sessions(now, true)).ok()?;
-        if key == self.sessions_saved {
+        if key == self.sessions_saved && now < self.sessions_saved_at + SAVED_REFRESH {
             return None;
         }
         self.sessions_saved = key;
+        self.sessions_saved_at = now;
         serde_json::to_string(&self.saved_sessions(now, false)).ok()
     }
 
@@ -1056,6 +1061,7 @@ impl Store {
         }
         // What is on disk already says this; only a change from here needs writing.
         self.sessions_saved = serde_json::to_string(&self.saved_sessions(now, true)).unwrap_or_default();
+        self.sessions_saved_at = saved.saved_at;
     }
 
     /// The usage to write to disk, when it changed in a way worth keeping: different numbers, or the same

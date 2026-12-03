@@ -408,7 +408,8 @@ extension PanelModel {
     /// of the run loop, so the outgoing screen's removal transition already knows which way to leave.
     func navigate(forward: Bool, _ change: @escaping () -> Void) {
         navForward = forward
-        DispatchQueue.main.async { change() }
+        // An error belongs to the screen it came from; none carries over to the next.
+        DispatchQueue.main.async { [self] in composeError = nil; change() }
     }
 
     func openCompose() {
