@@ -631,6 +631,9 @@ struct Handoff {
     status: &'static str,
     #[serde(skip)]
     reopened: bool,
+    /// The destination it was already open in, when this attempt reopens it somewhere else.
+    #[serde(skip)]
+    previous: Option<String>,
 }
 
 struct State {
@@ -994,14 +997,17 @@ impl Chats {
             _ => return Err("That destination is not supported for this agent.".into()),
         }
         let mut g = chat.lock();
-        let reopened = if let Some(h) = &g.handoff {
-            if h.status != "opened" || h.target != target {
+        // An opened chat can be continued in the same app again or in another one; only an attempt still
+        // in flight blocks a new one. A failure or cancel puts back the destination it was open in.
+        let previous = if let Some(h) = &g.handoff {
+            if h.status != "opened" {
                 return Err("A handoff is already active for this chat.".into());
             }
-            true
-        } else { false };
+            Some(h.target.clone())
+        } else { None };
+        let reopened = previous.is_some();
         g.handoff_token = g.handoff_token.checked_add(1).ok_or("Too many handoff attempts for this chat.")?;
-        g.handoff = Some(Handoff { token: g.handoff_token, target: target.into(), status: "queued", reopened });
+        g.handoff = Some(Handoff { token: g.handoff_token, target: target.into(), status: "queued", reopened, previous });
         g.handoff_error = None;
         Ok(())
     }
@@ -1018,7 +1024,9 @@ impl Chats {
     // A failed or cancelled reopen must never make the original notch transcript writable.
     fn restore_handoff(g: &mut State) {
         if g.handoff.as_ref().is_some_and(|h| h.reopened) {
-            g.handoff.as_mut().unwrap().status = "opened";
+            let h = g.handoff.as_mut().unwrap();
+            h.status = "opened";
+            if let Some(previous) = h.previous.take() { h.target = previous; }
         } else {
             g.handoff = None;
         }

@@ -487,6 +487,14 @@ struct ChatView: View {
     @ViewBuilder private var handoffFooter: some View {
         VStack(alignment: .leading, spacing: 6) {
             EditSummary(entries: model.entries)
+            // Picking an app can fail before anything launches (for instance while another attempt is
+            // still opening); the composer isn't on screen here to show it.
+            if let error = model.composeError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11)).foregroundStyle(secondary)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Error: \(error)")
+            }
             if let error = model.chat?.handoffError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.system(size: 11)).foregroundStyle(secondary)
@@ -527,7 +535,8 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
             } else if let s = model.historySession {
                 HStack(spacing: 8) {
-                    Text(s.isDesktop ? "Reply in the desktop app" : "Open in terminal to reply")
+                    // A jump that couldn't reach the exact tab says why here; the session list isn't on screen.
+                    Text(model.hint[s.id] ?? (s.isDesktop ? "Reply in the desktop app" : "Open in terminal to reply"))
                         .font(.system(size: 12)).foregroundStyle(secondary)
                     Spacer(minLength: 0)
                     Button("Jump") { model.onJump(s) }.buttonStyle(.borderless)

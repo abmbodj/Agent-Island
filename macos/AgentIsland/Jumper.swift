@@ -28,15 +28,13 @@ enum Jumper {
         let t = s.terminal
         if s.agent == "codex" && t.bundleId == App.codexDesktop.rawValue,
            let url = URL(string: "codex://threads/\(s.id)") {
-            NSWorkspace.shared.open(url) // the exact Desktop thread
-            return nil
+            return openLink(url, app: "Codex Desktop") // the exact Desktop thread
         }
         // The Claude desktop app's exact session; the id is checked against the app's own pattern.
         if t.bundleId == App.claudeDesktop.rawValue, let id = t.hostSession,
            id.range(of: "^local_[A-Za-z0-9-]{1,64}$", options: .regularExpression) != nil,
            let url = URL(string: "claude://code/continue?session=\(id)") {
-            NSWorkspace.shared.open(url)
-            return nil
+            return openLink(url, app: "Claude Desktop")
         }
         if let pane = t.tmuxPane, let env = t.tmux, let tmux = tmuxPath {
             return jumpTmux(tmux: tmux, socket: String(env.split(separator: ",").first ?? ""), pane: pane)
@@ -58,6 +56,18 @@ enum Jumper {
         case nil:
             return activate(bundle) ?? activateAncestor(of: t.pids)
         }
+    }
+
+    /// Opens a deep link and waits briefly for the system's verdict, so a missing or refusing app is
+    /// reported instead of looking like a click that did nothing.
+    private static func openLink(_ url: URL, app: String) -> String? {
+        let done = DispatchSemaphore(value: 0)
+        var failure: String?
+        NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            failure = error.map { _ in "Couldn't open \(app). Is it installed and up to date?" }
+            done.signal()
+        }
+        return done.wait(timeout: .now() + 5) == .timedOut ? nil : failure
     }
 
     // MARK: Looking at it already? (D35: no auto-expand; chimes play regardless)
