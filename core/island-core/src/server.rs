@@ -530,6 +530,11 @@ impl Core {
             "chatSend" => turn_settings(&req)
                 .and_then(|t| self.chats.send(&self.tools(), req["id"].as_u64().unwrap_or_default(), req["text"].as_str().unwrap_or_default(), turn_images(&req), t))
                 .map(|_| Value::Null),
+            "chatSubmit" => turn_settings(&req)
+                .and_then(|t| self.chats.submit(&self.tools(), req["id"].as_u64().unwrap_or_default(), req["text"].as_str().unwrap_or_default(), turn_images(&req), t))
+                .map(|_| Value::Null),
+            "chatQueueRemove" => self.chats.remove_queued(req["id"].as_u64().unwrap_or_default(), req["messageId"].as_u64().unwrap_or_default()).map(|_| Value::Null),
+            "chatQueueSend" => self.chats.send_queued(&self.tools(), req["id"].as_u64().unwrap_or_default(), req["messageId"].as_u64().unwrap_or_default()).map(|_| Value::Null),
             "chatPlan" => self.chats.plan_action(&self.tools(), req["id"].as_u64().unwrap_or_default(), req["version"].as_u64().unwrap_or_default(), req["action"].as_str().unwrap_or_default(), req["feedback"].as_str()).map(|_| Value::Null),
             "chatLogin" => self.chats.login(&self.tools(), req["id"].as_u64().unwrap_or_default()).map(|_| Value::Null),
             "chatAnswer" => self.chats.answer(req["id"].as_u64().unwrap_or_default(), req.get("answers").filter(|a| a.is_object()).cloned()).map(|_| Value::Null),

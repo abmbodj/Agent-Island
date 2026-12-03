@@ -124,6 +124,13 @@ struct ChatPlan: Decodable, Equatable, Identifiable {
     var id: Int { version }
 }
 
+struct QueuedChatMessage: Decodable, Equatable, Identifiable {
+    let id: Int
+    let preview: String
+    let imageCount: Int
+    let sending: Bool
+}
+
 struct ChatTranscript: Decodable {
     var plans: [ChatPlan]?
     var approval: ChatPermission?
@@ -136,7 +143,10 @@ struct ChatTranscript: Decodable {
     var handoff: ChatHandoff?
     var handoffError: String?
     var question: ChatQuestionSet?
-    /// Plans, question and approval are left out when they match the `metaRevision` the pull sent.
+    var queuedMessages: [QueuedChatMessage]?
+    var canSteer: Bool?
+    var steerError: String?
+    /// Plans, question, approval and the queue are left out when they match the requested revision.
     var metaRevision: String?
 }
 
@@ -602,6 +612,9 @@ extension PanelModel {
             rev = 0
             transcriptMeta = ""
             chatStatus = c.status
+            queuedMessages = []
+            canSteerChat = false
+            chatSteerError = nil
             chatError = nil
             disconnected = false
             composeError = nil
@@ -624,6 +637,9 @@ extension PanelModel {
             if let c = chat, c.session != nil, !initialChatLoads.contains(c.id) { discardHistory(c.id) }
             loadingChat = false
             chat = nil
+            queuedMessages = []
+            canSteerChat = false
+            chatSteerError = nil
             replySettings = nil
             chatQuestion = nil
             images = []
@@ -703,21 +719,43 @@ extension PanelModel {
         }
     }
 
-    /// Send the next turn in the open chat.
+    /// Send the draft, or queue it if the core is still running a turn.
     func sendChat() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let c = chat, c.handoff == nil, canReply, !text.isEmpty || !images.isEmpty, chatStatus != "running" else { return }
+        let submittedDraft = draft
+        let text = submittedDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let c = chat, c.handoff == nil, canReply, !text.isEmpty || !images.isEmpty else { return }
+        let submittedImages = images
+        let payload = imagePayload
+        let turnSettings = settings(reply: true).dict
         withFolderAccess(c.cwd) { [self] in
             do {
-                _ = try CoreBridge.shared.call(["op": "chatSend", "id": c.id, "text": text, "images": imagePayload, "settings": settings(reply: true).dict])
-                draft = ""
-                images = []
-                chatStatus = "running"
+                _ = try CoreBridge.shared.call(["op": "chatSubmit", "id": c.id, "text": text, "images": payload, "settings": turnSettings])
+                if draft == submittedDraft { draft = "" }
+                images.removeAll { submittedImages.contains($0) }
                 pollChat()
             } catch {
                 composeError = error.localizedDescription
             }
         }
+    }
+
+    func removeQueuedMessage(_ message: QueuedChatMessage) {
+        updateQueuedMessage(message, op: "chatQueueRemove")
+    }
+
+    func sendQueuedMessage(_ message: QueuedChatMessage) {
+        updateQueuedMessage(message, op: "chatQueueSend")
+    }
+
+    private func updateQueuedMessage(_ message: QueuedChatMessage, op: String) {
+        guard let c = chat else { return }
+        do {
+            _ = try CoreBridge.shared.call(["op": op, "id": c.id, "messageId": message.id])
+            composeError = nil
+        } catch {
+            composeError = error.localizedDescription
+        }
+        pollChat()
     }
 
     var imagePayload: [[String: String]] { images.map { ["mediaType": $0.mediaType, "data": $0.data] } }
@@ -870,12 +908,17 @@ extension PanelModel {
 
     private func applyTranscript(_ t: ChatTranscript, to c: ChatInfo) {
         if disconnected { disconnected = false }
-        // Plans, question and approval come together, and only when they changed.
+        // Transcript metadata comes together, and only when it changes.
         if let incoming = t.plans {
             if chatApproval != t.approval { chatApproval = t.approval }
             if let next = incoming.last, next.status == "ready", (next.version > (plans.last?.version ?? 0) || plans.last?.status == "writing") { planFeedback = "" }
             if plans != incoming { plans = incoming }
             if chatQuestion != t.question { chatQuestion = t.question; questionPicks = [:] }
+        }
+        if let messages = t.queuedMessages, messages != queuedMessages { queuedMessages = messages }
+        if let canSteer = t.canSteer {
+            if canSteerChat != canSteer { canSteerChat = canSteer }
+            if chatSteerError != t.steerError { chatSteerError = t.steerError }
         }
         transcriptMeta = t.metaRevision ?? ""
         if chat?.settings != t.settings { chat?.settings = t.settings }
