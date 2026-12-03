@@ -724,22 +724,24 @@ extension PanelModel {
 
     /// Send the draft, or queue it if the core is still running a turn.
     func sendChat() {
-        let submittedDraft = draft
-        let text = submittedDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let c = chat, c.handoff == nil, canReply, !text.isEmpty || !images.isEmpty else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let c = chat, c.handoff == nil, canReply, !checkingAccess, !text.isEmpty || !images.isEmpty else { return }
         let submittedImages = images
         let payload = imagePayload
         let turnSettings = settings(reply: true).dict
-        withFolderAccess(c.cwd) { [self] in
+        let send = { [self] in
             do {
                 _ = try CoreBridge.shared.call(["op": "chatSubmit", "id": c.id, "text": text, "images": payload, "settings": turnSettings])
-                if draft == submittedDraft { draft = "" }
+                draft = ""
                 images.removeAll { submittedImages.contains($0) }
+                composeError = nil
                 pollChat()
             } catch {
                 composeError = error.localizedDescription
             }
         }
+        // A running turn already passed the folder check. Queue its follow-up immediately.
+        if chatStatus == "running" { send() } else { withFolderAccess(c.cwd, send) }
     }
 
     func removeQueuedMessage(_ message: QueuedChatMessage) {
