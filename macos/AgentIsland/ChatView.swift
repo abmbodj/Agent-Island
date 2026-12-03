@@ -175,11 +175,13 @@ struct Composer: View {
             model.loadSlashCommands(agent: chipAgent, cwd: cwd)
         }
         .onChange(of: model.slashQuery) { slashSelection = 0 }
+        .onChange(of: model.slashCommands) { slashSelection = 0 }
     }
 
     private var cwd: String { mode == .new ? model.composerDir : (model.chat?.cwd ?? model.composerDir) }
-    /// Changes when the command tray opens or its agent or folder changes, to fetch the list again.
-    private var slashFolder: String? { model.slashQuery == nil ? nil : chipAgent + "\n" + cwd }
+    /// Changes when the command tray opens, its agent or folder changes, or a turn starts or ends (Claude
+    /// reports its commands as a turn starts), to fetch the list again.
+    private var slashFolder: String? { model.slashQuery == nil ? nil : chipAgent + "\n" + cwd + "\n" + model.chatStatus }
     /// The commands the tray shows: an exact name first, so Return sends it, then names that start with the typed text.
     private var slashRows: [String] {
         guard chipAgent == "claude", let q = model.slashQuery?.lowercased() else { return [] }
