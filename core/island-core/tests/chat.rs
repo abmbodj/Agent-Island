@@ -975,3 +975,58 @@ fn unchanged_plans_question_and_list_are_not_resent() {
     chats.delete(id);
     assert_ne!(chats.list_since(Some(&revision))["chats"].as_array().unwrap().len(), 1);
 }
+
+/// Reports `$0.commands` (default `compact context`) as the init line's slash commands.
+const CLAUDE_COMMANDS: &str = r#"read first
+list=$(cat "$0.commands" 2>/dev/null || echo '"compact","context"')
+echo '{"type":"system","subtype":"init","session_id":"cmd","slash_commands":['"$list"']}'
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"cmd"}'"#;
+
+#[test]
+fn the_slash_menu_lists_claudes_commands_per_folder_across_restarts() {
+    let (tools, root) = fixture("commands", &[("claude", CLAUDE_COMMANDS)]);
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let support = root.join("support");
+    std::fs::create_dir_all(&support).unwrap();
+    let chats = Chats::new(&support);
+    assert!(chats.commands("claude", a.to_str().unwrap()).is_empty(), "nothing seen yet");
+
+    let id = chats.start(&tools, "claude", a.to_str().unwrap(), "hi", vec![], Settings::default()).unwrap();
+    wait_for(&chats, id, "idle");
+    assert_eq!(chats.commands("claude", a.to_str().unwrap()), ["compact", "context"]);
+    assert!(chats.commands("codex", a.to_str().unwrap()).is_empty());
+
+    std::fs::write(root.join("bin/claude.commands"), r#""compact","pstack:arena""#).unwrap();
+    let id = chats.start(&tools, "claude", b.to_str().unwrap(), "hi", vec![], Settings::default()).unwrap();
+    wait_for(&chats, id, "idle");
+
+    let restarted = Chats::new(&support);
+    assert_eq!(restarted.commands("claude", a.to_str().unwrap()), ["compact", "context"]);
+    assert_eq!(restarted.commands("claude", b.to_str().unwrap()), ["compact", "pstack:arena"]);
+    assert_eq!(restarted.commands("claude", "/never/opened"), ["compact", "pstack:arena"], "an unseen folder gets the latest list");
+}
+
+#[test]
+fn the_commands_file_is_written_only_when_a_folders_list_changes() {
+    let (tools, root) = fixture("commands-write", &[("claude", CLAUDE_COMMANDS)]);
+    let support = root.join("support");
+    std::fs::create_dir_all(&support).unwrap();
+    let file = support.join("claude-commands.json");
+    let chats = Chats::new(&support);
+    let id = chats.start(&tools, "claude", root.to_str().unwrap(), "hi", vec![], Settings::default()).unwrap();
+    wait_for(&chats, id, "idle");
+    assert!(file.exists());
+
+    std::fs::remove_file(&file).unwrap();
+    chats.send(&tools, id, "again", vec![], Settings::default()).unwrap();
+    wait_for(&chats, id, "idle");
+    assert!(!file.exists(), "an unchanged list is not rewritten");
+
+    std::fs::write(root.join("bin/claude.commands"), r#""compact""#).unwrap();
+    chats.send(&tools, id, "again", vec![], Settings::default()).unwrap();
+    wait_for(&chats, id, "idle");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("compact"));
+    assert_eq!(Chats::new(&support).commands("claude", root.to_str().unwrap()), ["compact"]);
+}

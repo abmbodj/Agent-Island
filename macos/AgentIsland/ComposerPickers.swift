@@ -316,3 +316,113 @@ private struct SwitchRow: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+// MARK: - Command tray
+
+/// The composer's `/` menu, in the picker slot. Claude runs its slash commands headless, so a row completes the
+/// draft; Codex runs them only in its terminal, so its tray offers the handoff instead.
+struct CommandTray: View {
+    /// The shelf never scrolls: past this many rows, typing narrows the list.
+    static let shown = 5
+    @ObservedObject var model: PanelModel
+    let agent: String
+    let matches: [String]
+    let selection: Int
+    /// The chat has a native session a terminal can resume.
+    let canHandoff: Bool
+    let hover: (Int) -> Void
+    let choose: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionTitle("Commands").padding(.leading, Space.s).padding(.bottom, Space.xs)
+            if agent == "codex" { codex } else { claude }
+        }
+        .padding(.horizontal, Space.xs)
+        .padding(.top, Space.s)
+        .padding(.bottom, Space.xs)
+    }
+
+    @ViewBuilder private var claude: some View {
+        if model.slashCommands.isEmpty {
+            note("Claude lists its commands after your first message here.")
+        } else if matches.isEmpty {
+            note("No matching command")
+        }
+        ForEach(Array(matches.prefix(Self.shown).enumerated()), id: \.offset) { i, name in
+            CommandRow(name: name, selected: i == selection) { if $0 { hover(i) } } action: { choose(name) }
+        }
+        if matches.count > Self.shown { note("\(matches.count - Self.shown) more, keep typing") }
+    }
+
+    @ViewBuilder private var codex: some View {
+        if canHandoff {
+            HStack(spacing: Space.m) {
+                Text("Codex runs / commands in its terminal").font(TextStyle.label).foregroundStyle(ink).lineLimit(1)
+                Spacer(minLength: Space.m)
+                QuietTag(text: "Opens terminal")
+            }
+            .padding(.horizontal, Space.s)
+            .frame(height: TrayRow.height)
+            .accessibilityElement(children: .combine)
+            HStack(spacing: Space.xs) {
+                ForEach(HandoffDestination.choices(agent: agent).filter { $0.appURL != nil }) { d in
+                    Button { model.requestHandoff(d) } label: { PickerChip(icon: "arrow.up.forward.app", text: d.name, chevron: false) }
+                        .buttonStyle(IslandButtonStyle(radius: Radius.control))
+                        .fixedSize()
+                        .accessibilityLabel("Open in \(d.name)")
+                }
+            }
+            .padding(.horizontal, Space.xs)
+        } else {
+            note("Start the chat, then open it in a terminal to use Codex commands.")
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(TextStyle.meta).foregroundStyle(secondary).lineLimit(1)
+            .padding(.horizontal, Space.s)
+            .frame(height: TrayRow.height)
+    }
+}
+
+/// One command: `/name`, with a plugin command's namespace as a quiet tag. Hover moves the keyboard selection,
+/// so one highlight follows both.
+private struct CommandRow: View {
+    let name: String
+    let selected: Bool
+    let hover: (Bool) -> Void
+    let action: () -> Void
+
+    var body: some View {
+        let parts = name.split(separator: ":", maxSplits: 1).map(String.init)
+        let plugin = parts.count == 2 ? parts[0] : nil
+        let command = "/" + (parts.last ?? name)
+        Button(action: action) {
+            HStack(spacing: Space.m) {
+                Text(command).font(TextStyle.label).foregroundStyle(ink).lineLimit(1)
+                Spacer(minLength: Space.m)
+                if let plugin { QuietTag(text: plugin) }
+            }
+            .padding(.horizontal, Space.s)
+            .frame(height: TrayRow.height)
+            .background(RoundedRectangle(cornerRadius: Radius.control).fill(Color.white.opacity(selected ? Lift.block : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(IslandButtonStyle(radius: Radius.control))
+        .onHover(perform: hover)
+        .accessibilityLabel(plugin.map { "\(command), from \($0)" } ?? command)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct QuietTag: View {
+    let text: String
+
+    var body: some View {
+        Text(text).font(TextStyle.meta).foregroundStyle(secondary).lineLimit(1)
+            .padding(.horizontal, Space.xs)
+            .frame(height: 16)
+            .background(RoundedRectangle(cornerRadius: Radius.chip).fill(Color.white.opacity(Lift.inset)))
+    }
+}

@@ -2,10 +2,15 @@ import SwiftUI
 
 // MARK: - Composer
 
+/// The keys an open command tray can take from the composer before it types or sends.
+enum ComposerKey { case up, down, tab, send }
+
 /// Multi-line input: Return sends, Shift+Return inserts a newline. Clicking it asks the controller for
 /// keyboard mode, because the island panel is never key on its own.
 final class ComposerTextView: NSTextView {
     var onSend: () -> Void = {}
+    /// Returns true when it handled the key.
+    var onKey: (ComposerKey) -> Bool = { _ in false }
     var onFocus: () -> Void = {}
     var onPasteImages: ([ChatImage]) -> Void = { _ in }
     var placeholder = ""
@@ -25,7 +30,11 @@ final class ComposerTextView: NSTextView {
         return super.performKeyEquivalent(with: e)
     }
 
+    private static let keys: [UInt16: ComposerKey] = [126: .up, 125: .down, 48: .tab, 36: .send, 76: .send]
+
     override func keyDown(with e: NSEvent) {
+        let plain = e.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty && !hasMarkedText()
+        if plain, let key = Self.keys[e.keyCode], onKey(key) { return }
         if (e.keyCode == 36 || e.keyCode == 76), !e.modifierFlags.contains(.shift), !hasMarkedText() {
             onSend()
             return
@@ -52,6 +61,7 @@ struct ComposerField: NSViewRepresentable {
     var placeholder: String
     var focusTick: Int
     var onSend: () -> Void
+    var onKey: (ComposerKey) -> Bool
     var onFocus: () -> Void
     var onPasteImages: ([ChatImage]) -> Void
     static let maxHeight: CGFloat = 120
@@ -98,6 +108,7 @@ struct ComposerField: NSViewRepresentable {
         guard let tv = scroll.documentView as? ComposerTextView else { return }
         context.coordinator.parent = self
         tv.onSend = onSend
+        tv.onKey = onKey
         tv.onFocus = onFocus
         tv.onPasteImages = onPasteImages
         if tv.placeholder != placeholder { tv.placeholder = placeholder; tv.needsDisplay = true }
@@ -124,6 +135,7 @@ struct Composer: View {
     @ObservedObject var model: PanelModel
     let mode: Mode
     @State private var focusTick = 0
+    @State private var slashSelection = 0
 
     private var running: Bool { mode == .reply && model.chatStatus == "running" }
     private var blank: Bool { model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.images.isEmpty }
@@ -157,6 +169,41 @@ struct Composer: View {
         }
         .onDisappear { model.picker = nil }
         .onChange(of: chipAgent) { model.picker = nil }
+        .task(id: slashFolder) {
+            guard slashFolder != nil else { return }
+            model.loadSlashCommands(agent: chipAgent, cwd: cwd)
+        }
+        .onChange(of: model.slashQuery != nil) { _, typing in if typing { model.picker = nil } } // typing `/` takes the tray slot
+        .onChange(of: model.slashQuery) { slashSelection = 0 }
+        .onChange(of: model.slashCommands) { slashSelection = 0 }
+    }
+
+    private var cwd: String { mode == .new ? model.composerDir : (model.chat?.cwd ?? model.composerDir) }
+    /// Changes when the command tray opens, its agent or folder changes, or a turn starts or ends (Claude
+    /// reports its commands as a turn starts), to fetch the list again.
+    private var slashFolder: String? { model.slashQuery == nil ? nil : chipAgent + "\n" + cwd + "\n" + model.chatStatus }
+    /// The commands the tray shows: an exact name first, so Return sends it, then names that start with the typed text.
+    private var slashRows: [String] {
+        guard chipAgent == "claude", let q = model.slashQuery?.lowercased() else { return [] }
+        let hits = model.slashCommands.filter { q.isEmpty || $0.lowercased().contains(q) }
+        let rank = { (name: String) in name.lowercased() == q ? 0 : name.lowercased().hasPrefix(q) ? 1 : 2 }
+        return hits.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
+    /// Up and Down move through the shown commands; Tab or Return completes the selected one,
+    /// and Return sends once the draft already is that command.
+    private func slashKey(_ key: ComposerKey) -> Bool {
+        let shown = slashRows.prefix(CommandTray.shown)
+        guard model.slashTrayOpen, !shown.isEmpty else { return false }
+        let selected = shown[min(slashSelection, shown.count - 1)]
+        switch key {
+        case .up: slashSelection = max(slashSelection - 1, 0)
+        case .down: slashSelection = min(slashSelection + 1, shown.count - 1)
+        case .tab, .send:
+            if key == .send && model.draft == "/" + selected { return false }
+            model.draft = "/\(selected) "
+        }
+        return true
     }
 
     /// The message card: an open picker's tray, attachments, the field, then the toolbar, all on one surface.
@@ -167,6 +214,12 @@ struct Composer: View {
                 PickerTray(model: model, picker: p, controls: controls)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
                 Hairline().padding(.horizontal, Space.l)
+            } else if model.slashTrayOpen {
+                CommandTray(model: model, agent: chipAgent, matches: slashRows, selection: slashSelection,
+                            canHandoff: mode == .reply && model.chat?.sessionId != nil && model.historySession == nil && !model.disconnected,
+                            hover: { slashSelection = $0 }, choose: { model.draft = "/\($0) "; focusTick += 1 })
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
+                Hairline().padding(.horizontal, Space.l)
             }
             if !model.images.isEmpty { attachments.padding(.top, Space.m).padding(.horizontal, Space.s) }
             ComposerField(
@@ -174,6 +227,7 @@ struct Composer: View {
                 placeholder: mode == .new ? "Describe a task for \(Fmt.agentName(chipAgent))…" : (running ? "Draft your next message…" : "Reply…"),
                 focusTick: focusTick,
                 onSend: { if !running { model.picker = nil; submit() } },
+                onKey: slashKey,
                 onFocus: {
                     if mode == .new { model.composing = true } // typing here: don't let the screen change underneath
                     model.onSummon()
@@ -187,6 +241,7 @@ struct Composer: View {
         }
         .background(RoundedRectangle(cornerRadius: Radius.field).fill(Color(white: Lift.block)))
         .animation(Motion.detail(reduceMotion: reduceMotion), value: model.picker)
+        .animation(Motion.detail(reduceMotion: reduceMotion), value: model.slashTrayOpen)
         .staticDetailWhenReduced()
         .dropDestination(for: URL.self) { urls, _ in model.attachFiles(urls); return !urls.isEmpty }
     }
@@ -1106,14 +1161,14 @@ struct NewChatView: View {
             }
             CardArea(model: model)
             DiskAccessBanner(model: model)
-            // Centered, like the conversation it opens. It folds away while a picker is open,
+            // Centered, like the conversation it opens. It folds away while a tray is open,
             // so the tray has the room and the panel stays about the same height.
-            if model.picker == nil { hero }
+            if !model.trayOpen { hero }
             Composer(model: model, mode: .new)
-                .padding(.top, model.picker == nil ? 0 : Space.m)
+                .padding(.top, model.trayOpen ? Space.m : 0)
             LiveUsageFooter(model: model).padding(.top, 14)
         }
-        .animation(Motion.detail(reduceMotion: reduceMotion), value: model.picker)
+        .animation(Motion.detail(reduceMotion: reduceMotion), value: model.trayOpen)
     }
 
     /// The agent that will run the task, and what to do.

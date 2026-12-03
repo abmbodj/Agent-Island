@@ -460,7 +460,7 @@ impl Core {
             inner.changed(&mut g);
         }
 
-        Ok(Core { inner, chats: Default::default(), options: Default::default() })
+        Ok(Core { inner, chats: crate::chat::Chats::new(&cfg.support_dir), options: Default::default() })
     }
 
     /// Fire-and-forget commands from the UI: `{"type":"viewed","agent":..,"id":..}`, `{"type":"pause","paused":true}`.
@@ -521,6 +521,7 @@ impl Core {
                 crate::pr::cancel(req["cwd"].as_str().unwrap_or_default());
                 Ok(Value::Null)
             }
+            "chatCommands" => Ok(json!({"commands": self.chats.commands(req["agent"].as_str().unwrap_or_default(), req["cwd"].as_str().unwrap_or_default())})),
             "chatOptions" => Ok(self.options.fetch(&self.tools(), req["refresh"] == true, req["force"] == true)),
             "chatStart" => {
                 let s = |k: &str| req[k].as_str().unwrap_or_default();
