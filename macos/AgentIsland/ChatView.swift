@@ -171,9 +171,9 @@ struct Composer: View {
         .onChange(of: chipAgent) { model.picker = nil }
         .task(id: slashFolder) {
             guard slashFolder != nil else { return }
-            model.picker = nil
             model.loadSlashCommands(agent: chipAgent, cwd: cwd)
         }
+        .onChange(of: model.slashQuery != nil) { _, typing in if typing { model.picker = nil } } // typing `/` takes the tray slot
         .onChange(of: model.slashQuery) { slashSelection = 0 }
         .onChange(of: model.slashCommands) { slashSelection = 0 }
     }
