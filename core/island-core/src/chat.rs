@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -683,7 +682,8 @@ fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<
         }
         other => return Err(format!("Unknown agent {other}")),
     }
-    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(if agent == "claude" { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(if agent == "claude" { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::platform::process::isolate(&mut c);
     Ok(c)
 }
 
@@ -843,10 +843,7 @@ impl Chats {
                 let bin = tools.find(&chat.agent).ok_or_else(|| format!("Could not find {} on this Mac.", chat.agent))?;
                 let path = crate::pr::search_path(&bin);
                 let bin = std::fs::canonicalize(bin).map_err(|e| format!("Could not resolve the agent executable: {e}"))?;
-                use std::os::unix::fs::PermissionsExt;
-                if std::fs::metadata(&bin).map_err(|e| e.to_string())?.permissions().mode() & 0o111 == 0 {
-                    return Err(format!("{} is not executable.", bin.display()));
-                }
+                crate::platform::process::check_executable(&bin)?;
                 Ok(json!({"id": chat.id, "agent": chat.agent, "cwd": chat.cwd,
                     "sessionId": session, "target": g.handoff.as_ref().unwrap().target,
                     "args": g.last.clone().unwrap_or_default().args(&chat.agent),
@@ -898,7 +895,7 @@ impl Chats {
                 g.approval = None;
                 g.question = None;
                 if let Some(pid) = g.pid {
-                    unsafe { libc::kill(-pid, libc::SIGTERM) };
+                    crate::platform::process::terminate(pid, false);
                 }
             }
         }
@@ -991,8 +988,11 @@ impl Chats {
         if g.handoff.is_some() { return Err("Continue this chat in its handoff destination, or cancel the queued handoff.".into()); }
         if !g.transcript.is_signed_out() { return Err("This chat is already signed in.".into()); }
         // ponytail: output is dropped; the browser opening is the whole flow. Surface the printed URL if it ever fails to open.
-        let child = Command::new(&bin).args(["auth", "login"]).current_dir(&chat.cwd).env("PATH", crate::pr::search_path(&bin))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+        let mut command = Command::new(&bin);
+        command.args(["auth", "login"]).current_dir(&chat.cwd).env("PATH", crate::pr::search_path(&bin))
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        crate::platform::process::isolate(&mut command);
+        let child = command.spawn().map_err(|e| e.to_string())?;
         g.transcript.notice("Finish signing in in your browser.");
         g.status = Status::Running;
         g.stopping = false;
@@ -1094,7 +1094,7 @@ impl Chats {
             let mut g = chat.lock();
             g.pid = Some(child.id() as i32);
             if g.stopping {
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+                crate::platform::process::terminate(child.id() as i32, false);
             }
         }
         let (out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
