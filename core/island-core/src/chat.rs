@@ -3,10 +3,11 @@
 //! A follow-up turn resumes the agent's own session; Stop kills the turn's process group.
 use crate::pr::Tools;
 use crate::plan::PlanBook;
+use crate::chat_codex as codex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
@@ -14,6 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 const OUTPUT_LIMIT: usize = 4_000;
 const STDERR_LIMIT: usize = 600;
+const QUEUED_MESSAGE_LIMIT: usize = 5;
+const QUEUE_BYTES_LIMIT: usize = 4 * 1024 * 1024;
 const SIGNED_OUT: &str = "Claude Code is signed out. Sign in to pick up where you left off.";
 
 /// A pasted or uploaded image, base64 as the Messages API takes it.
@@ -467,7 +470,7 @@ impl Transcript {
         false
     }
 
-    /// Fold one line of `codex exec --json`. Codex reports whole items, not token deltas.
+    /// Fold a normalized Codex event. The app-server client asks for whole items.
     pub fn apply_codex(&mut self, v: &Value) -> bool {
         let item = &v["item"];
         let key = format!("codex:{}:{}", self.turn, item["id"].as_str().unwrap_or_default());
@@ -478,7 +481,7 @@ impl Transcript {
             (Some("item.started"), Some("command_execution")) => self.tool(id, "shell", &json!({"command": item["command"]})),
             (Some("item.completed"), Some("command_execution")) => {
                 self.tool(id, "shell", &json!({"command": item["command"]}));
-                let failed = item["exit_code"].as_i64().is_some_and(|c| c != 0);
+                let failed = item["exit_code"].as_i64().is_some_and(|c| c != 0) || item["status"] == "failed" || item["status"] == "declined";
                 self.tool_result(id, item["aggregated_output"].as_str().unwrap_or_default(), failed);
             }
             (Some("item.completed"), Some("file_change")) => {
@@ -506,7 +509,7 @@ impl Transcript {
             (Some("error"), _) => self.error(v["message"].as_str().unwrap_or("The agent reported an error.")),
             _ => {}
         }
-        matches!(v["type"].as_str(), Some("turn.completed" | "turn.failed"))
+        matches!(v["type"].as_str(), Some("turn.completed" | "turn.failed" | "turn.interrupted"))
     }
 
     /// Fold one line of a session's own transcript file (Claude's `.jsonl`, Codex's rollout).
@@ -650,8 +653,11 @@ struct State {
     handoff_error: Option<String>,
     handoff_token: u64,
     last: Option<Settings>,
-    /// Claude's open stdin, for answers to its permission requests; closed once the turn's result arrives.
-    stdin: Option<ChildStdin>,
+    /// Open protocol writer for the active agent process.
+    stdin: Option<Arc<Mutex<ChildStdin>>>,
+    codex_turn: Option<String>,
+    steering: Option<Steering>,
+    steer_error: Option<String>,
     /// An AskUserQuestion waiting for the user.
     question: Option<Question>,
     /// Native approvals during a reviewed plan's implementation, without widening its mode.
@@ -659,6 +665,10 @@ struct State {
     executing_plan: bool,
     /// The last turn as asked, replayed after signing in.
     retry: Option<Retry>,
+    queued: VecDeque<QueuedMessage>,
+    queue_paused: bool,
+    launching_queued: Option<QueuedLaunch>,
+    next_message_id: u64,
     /// External sessions: their transcript file.
     history: Option<History>,
 }
@@ -714,6 +724,140 @@ struct Retry {
     decision: Option<(u64, String, String)>,
 }
 
+struct QueuedMessage {
+    id: u64,
+    text: String,
+    images: Vec<Image>,
+    settings: Settings,
+}
+
+struct Steering {
+    message_id: u64,
+    acknowledgment: Value,
+    turn_id: Option<String>,
+}
+
+struct QueuedLaunch {
+    message_id: u64,
+    caption: String,
+    claude_uuid: Option<String>,
+}
+
+impl QueuedMessage {
+    fn bytes(text: &str, images: &[Image]) -> usize {
+        text.len() + images.iter().map(|image| image.data.len()).sum::<usize>()
+    }
+
+    fn summary(&self, sending: bool) -> Value {
+        json!({ "id": self.id, "preview": truncate(&self.text, 160), "imageCount": self.images.len(), "sending": sending })
+    }
+}
+
+fn claude_message(text: &str, images: &[Image]) -> Value {
+    let mut content: Vec<Value> = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}})).collect();
+    if !text.trim().is_empty() { content.push(json!({"type": "text", "text": text})); }
+    json!({"type": "user", "message": {"role": "user", "content": content}})
+}
+
+fn message_uuid() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return Err("Could not create an identifier for this follow-up.".into());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
+}
+
+impl State {
+    fn sending_queued(&self, message_id: u64) -> bool {
+        self.steering.as_ref().is_some_and(|s| s.message_id == message_id)
+            || self.launching_queued.as_ref().is_some_and(|s| s.message_id == message_id)
+    }
+
+    fn take_queued(&mut self, message_id: u64) -> Option<QueuedMessage> {
+        let index = self.queued.iter().position(|message| message.id == message_id)?;
+        let message = self.queued.remove(index);
+        if self.queued.is_empty() { self.queue_paused = false; }
+        message
+    }
+
+    fn accept_queued_launch(&mut self) {
+        if let Some(launch) = self.launching_queued.take() {
+            if let Some(message) = self.take_queued(launch.message_id) {
+                self.plans.supersede_ready();
+                self.transcript.user(&message.text, launch.caption, message.images.len());
+                if self.planning_start.is_some() {
+                    self.planning_start = Some(self.transcript.entries.len());
+                }
+            }
+        }
+    }
+
+    fn acknowledge_steer(&mut self, acknowledgment: &Value, error: Option<&str>) {
+        let Some(pending) = self.steering.as_ref().filter(|s| &s.acknowledgment == acknowledgment) else { return };
+        let message_id = pending.message_id;
+        self.steering = None;
+        if let Some(error) = error {
+            self.steer_error = Some(format!("Could not steer this turn: {}", truncate(error, STDERR_LIMIT)));
+        } else if let Some(message) = self.take_queued(message_id) {
+            self.transcript.user(&message.text, String::new(), message.images.len());
+        }
+    }
+}
+
+fn codex_message(g: &mut State, value: &Value, session: Option<&str>, text: &str, settings: &Settings, finished: bool) -> Result<Option<Value>, String> {
+    if value.get("id").is_some() && value.get("method").is_some() {
+        // The composer runs with approvalPolicy=never, as it did under codex exec.
+        // Explicitly reject unsolicited RPCs so the server does not wait on an unsupported prompt.
+        if let Some(stdin) = &g.stdin {
+            let reply = json!({"id": value["id"], "error": {"code": -32601, "message": "Agent Island does not handle this request."}});
+            codex::write(&mut *stdin.lock().unwrap_or_else(|e| e.into_inner()), &reply).map_err(|e| e.to_string())?;
+        }
+        return Ok(None);
+    }
+    match value["id"].as_u64() {
+        Some(id @ (codex::INITIALIZE | codex::THREAD | codex::TURN)) => {
+            if finished { return Ok(None); }
+            if let Some(error) = value["error"]["message"].as_str() { return Err(error.into()); }
+            let stdin = g.stdin.as_ref().ok_or("Codex closed its input before starting the turn.")?;
+            let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            match id {
+                codex::INITIALIZE => {
+                    codex::write(&mut *stdin, &json!({"method": "initialized"})).map_err(|e| e.to_string())?;
+                    codex::write(&mut *stdin, &codex::thread(session, settings)).map_err(|e| e.to_string())?;
+                }
+                codex::THREAD => {
+                    let thread = value["result"]["thread"]["id"].as_str().ok_or("Codex did not return a thread ID.")?;
+                    g.transcript.session_id = Some(thread.into());
+                    codex::write(&mut *stdin, &codex::start(thread, text, settings)).map_err(|e| e.to_string())?;
+                }
+                _ => {
+                    let turn = value["result"]["turn"]["id"].as_str().ok_or("Codex did not return a turn ID.")?;
+                    g.codex_turn = Some(turn.into());
+                    drop(stdin);
+                    g.accept_queued_launch();
+                }
+            }
+        }
+        Some(_) => {
+            let expected = g.steering.as_ref().and_then(|s| s.turn_id.as_deref());
+            let error = value["error"]["message"].as_str().or_else(|| {
+                (value["result"]["turnId"].as_str() != expected || expected.is_none())
+                    .then_some("Codex did not acknowledge the follow-up for this turn.")
+            });
+            g.acknowledge_steer(&value["id"], error);
+        }
+        None => {
+            if let Some(thread) = g.transcript.session_id.as_deref() {
+                return Ok(codex::transcript_event(value, thread));
+            }
+        }
+    }
+    Ok(None)
+}
+
 struct Permission {
     request_id: String,
     tool: String,
@@ -727,9 +871,9 @@ struct Question {
 
 /// Answer one of Claude's `control_request`s; a no-op once the turn's stdin is closed.
 fn reply(g: &mut State, request_id: &str, body: Value) {
-    if let Some(w) = g.stdin.as_mut() {
+    if let Some(w) = &g.stdin {
         let line = json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": body}});
-        let _ = writeln!(w, "{line}");
+        let _ = codex::write(&mut *w.lock().unwrap_or_else(|e| e.into_inner()), &line);
     }
 }
 
@@ -849,29 +993,24 @@ pub struct Chats {
     commands: Arc<Mutex<Commands>>,
 }
 
-fn command(tools: &Tools, agent: &str, cwd: &str, prompt: &str, session: Option<&str>, settings: &Settings) -> Result<Command, String> {
+fn command(tools: &Tools, agent: &str, cwd: &str, session: Option<&str>, settings: &Settings) -> Result<Command, String> {
     let bin: PathBuf = tools.find(agent).ok_or_else(|| format!("Could not find {agent} on this Mac."))?;
     let mut c = Command::new(&bin);
     match agent {
         "claude" => {
             // The prompt goes in on stdin (it can carry images); stdio permission prompts are what let AskUserQuestion reach us.
-            c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"]);
+            c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"]);
             c.args(settings.args(agent));
             if let Some(s) = session {
                 c.args(["--resume", s]);
             }
         }
         "codex" => {
-            c.args(["exec", "--json", "--skip-git-repo-check"]);
-            c.args(settings.args(agent));
-            if let Some(s) = session {
-                c.args(["resume", s]);
-            }
-            c.args(["--", prompt]);
+            c.args(["app-server", "--listen", "stdio://"]);
         }
         other => return Err(format!("Unknown agent {other}")),
     }
-    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(if agent == "claude" { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     Ok(c)
 }
 
@@ -917,7 +1056,7 @@ impl Chats {
             title,
             external,
             commands: self.commands.clone(),
-            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, pid: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, question: None, approval: None, executing_plan: false, retry: None, history: None }),
+            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, pid: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, codex_turn: None, steering: None, steer_error: None, question: None, approval: None, executing_plan: false, retry: None, queued: VecDeque::new(), queue_paused: false, launching_queued: None, next_message_id: 0, history: None }),
         });
         chat
     }
@@ -947,13 +1086,98 @@ impl Chats {
     }
 
     pub fn send(&self, tools: &Tools, id: u64, text: &str, images: Vec<Image>, settings: Settings) -> Result<(), String> {
+        self.send_message(tools, id, text, images, settings, false)
+    }
+
+    /// Composer submissions queue if a turn is still active when they reach the core.
+    pub fn submit(&self, tools: &Tools, id: u64, text: &str, images: Vec<Image>, settings: Settings) -> Result<(), String> {
+        self.send_message(tools, id, text, images, settings, true)
+    }
+
+    fn send_message(&self, tools: &Tools, id: u64, text: &str, images: Vec<Image>, settings: Settings, allow_queue: bool) -> Result<(), String> {
         let chat = self.get(id)?;
         if text.trim().is_empty() && images.is_empty() {
             return Err("Write a message first.".into());
         }
         settings.validate(&chat.agent)?;
         check_images(&chat.agent, &images)?;
-        Self::turn(tools, &chat, text, images, settings)
+        let mut g = chat.lock();
+        if allow_queue && g.status == Status::Running && g.handoff.is_none() {
+            if g.queued.len() == QUEUED_MESSAGE_LIMIT { return Err("The message queue is full.".into()); }
+            let bytes = g.queued.iter().map(|message| QueuedMessage::bytes(&message.text, &message.images)).sum::<usize>();
+            if bytes + QueuedMessage::bytes(text, &images) > QUEUE_BYTES_LIMIT {
+                return Err("Queued messages and images can total up to 4 MB.".into());
+            }
+            g.next_message_id += 1;
+            let id = g.next_message_id;
+            g.queued.push_back(QueuedMessage { id, text: text.into(), images, settings });
+            return Ok(());
+        }
+        Self::turn_locked(tools, &chat, g, text, images, settings, None)
+    }
+
+    pub fn remove_queued(&self, id: u64, message_id: u64) -> Result<(), String> {
+        let chat = self.get(id)?;
+        let mut g = chat.lock();
+        if g.sending_queued(message_id) {
+            return Err("That message is being sent.".into());
+        }
+        g.take_queued(message_id).ok_or("That message is no longer queued.")?;
+        g.steer_error = None;
+        Ok(())
+    }
+
+    pub fn send_queued(&self, tools: &Tools, id: u64, message_id: u64) -> Result<(), String> {
+        let chat = self.get(id)?;
+        let mut g = chat.lock();
+        if g.transcript.is_signed_out() { return Err("Sign in to send queued messages.".into()); }
+        if g.handoff.is_some() { return Err("This chat is open in another app.".into()); }
+        if g.sending_queued(message_id) { return Err("That message is already being sent.".into()); }
+        let index = g.queued.iter().position(|message| message.id == message_id)
+            .ok_or("That message is no longer queued.")?;
+        if g.status == Status::Running {
+            let stdin = g.stdin.clone().filter(|_| !g.stopping).ok_or("The active turn isn't ready for a follow-up.")?;
+            if g.steering.is_some() { return Err("A follow-up is already being sent.".into()); }
+            let message = &g.queued[index];
+            let (acknowledgment, request, turn_id) = if chat.agent == "codex" {
+                let (Some(thread_id), Some(turn_id)) = (g.transcript.session_id.as_deref(), g.codex_turn.as_deref()) else {
+                    return Err("Codex hasn't started its turn yet.".into());
+                };
+                let request_id = message_id + codex::TURN;
+                (json!(request_id), codex::steer(request_id, thread_id, turn_id, &message.text), Some(turn_id.into()))
+            } else {
+                // CLI replay messages echo this identifier when Claude takes the input.
+                let acknowledgment = json!(message_uuid()?);
+                let mut request = claude_message(&message.text, &message.images);
+                request["uuid"] = acknowledgment.clone();
+                (acknowledgment, request, None)
+            };
+            g.steering = Some(Steering { message_id, acknowledgment: acknowledgment.clone(), turn_id });
+            g.steer_error = None;
+            drop(g);
+            // Piped images can exceed the pipe buffer. Keep the composer and Stop responsive.
+            std::thread::spawn(move || {
+                let result = codex::write(&mut *stdin.lock().unwrap_or_else(|e| e.into_inner()), &request);
+                drop(stdin);
+                if let Err(error) = result {
+                    let mut g = chat.lock();
+                    if g.steering.as_ref().is_some_and(|s| s.acknowledgment == acknowledgment) {
+                        g.acknowledge_steer(&acknowledgment, Some(&error.to_string()));
+                        if g.codex_turn.is_none() && chat.agent == "codex" { g.stdin = None; }
+                    }
+                }
+            });
+            return Ok(());
+        }
+        Self::launch_queued(tools, &chat, g, index)
+    }
+
+    fn launch_queued(tools: &Tools, chat: &Arc<Chat>, mut g: MutexGuard<'_, State>, index: usize) -> Result<(), String> {
+        let message = &g.queued[index];
+        let (text, images, settings) = (message.text.clone(), message.images.clone(), message.settings.clone());
+        let claude_uuid = (chat.agent == "claude").then(message_uuid).transpose()?;
+        g.launching_queued = Some(QueuedLaunch { message_id: message.id, caption: String::new(), claude_uuid });
+        Self::turn_locked(tools, chat, g, &text, images, settings, None)
     }
 
     /// Answer the open AskUserQuestion (`answers` maps each question to its chosen label), or decline with None.
@@ -983,8 +1207,9 @@ impl Chats {
         let body = if allow { json!({"behavior":"allow", "updatedInput":approval.input}) }
             else { json!({"behavior":"deny", "message":"The user denied this tool request."}) };
         let line = json!({"type":"control_response", "response":{"subtype":"success", "request_id":request_id, "response":body}});
-        let stdin = g.stdin.as_mut().ok_or("The agent is no longer accepting responses.")?;
-        writeln!(stdin, "{line}").and_then(|_| stdin.flush()).map_err(|e| format!("Could not deliver the permission response: {e}. Stop this turn before retrying."))
+        let stdin = g.stdin.as_ref().ok_or("The agent is no longer accepting responses.")?;
+        codex::write(&mut *stdin.lock().unwrap_or_else(|e| e.into_inner()), &line)
+            .map_err(|e| format!("Could not deliver the permission response: {e}. Stop this turn before retrying."))
     }
 
     pub fn request_handoff(&self, id: u64, target: &str) -> Result<(), String> {
@@ -997,6 +1222,7 @@ impl Chats {
             _ => return Err("That destination is not supported for this agent.".into()),
         }
         let mut g = chat.lock();
+        if !g.queued.is_empty() { return Err("Send or remove queued messages before opening this chat in another app.".into()); }
         // An opened chat can be continued in the same app again or in another one; only an attempt still
         // in flight blocks a new one. A failure or cancel puts back the destination it was open in.
         let previous = if let Some(h) = &g.handoff {
@@ -1121,7 +1347,7 @@ impl Chats {
         let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
         let Some(chat) = list.get(&id).filter(|chat| chat.external.is_some()).cloned() else { return };
         let g = chat.lock();
-        if g.status != Status::Running {
+        if g.status != Status::Running && g.queued.is_empty() {
             list.remove(&id);
         }
     }
@@ -1130,8 +1356,7 @@ impl Chats {
         self.transcript_since(id, since, None)
     }
 
-    /// As `transcript`; `meta` is the `metaRevision` the caller last applied. When the plans, question and
-    /// approval are unchanged since, they are left out and the caller keeps what it has.
+    /// As `transcript`; unchanged plans, approvals, questions and queue metadata are omitted.
     pub fn transcript_since(&self, id: u64, since: u64, meta: Option<&str>) -> Result<Value, String> {
         let chat = self.get(id)?;
         let mut g = chat.lock();
@@ -1141,6 +1366,11 @@ impl Chats {
             "plans": g.plans.documents(),
             "question": g.question.as_ref().map(|q| &q.input),
             "approval": g.approval.as_ref().map(|a| json!({"requestId":a.request_id,"tool":a.tool,"detail":serde_json::to_string_pretty(&a.input).unwrap_or_default()})),
+            "queuedMessages": g.queued.iter().map(|m| m.summary(g.sending_queued(m.id))).collect::<Vec<_>>(),
+            "queuePaused": g.queue_paused,
+            "steerError": g.steer_error,
+            "canSteer": g.status == Status::Running && !g.stopping && g.stdin.is_some() && g.steering.is_none()
+                && (chat.agent == "claude" || g.codex_turn.is_some()),
         });
         let mut response = json!({
             "status": g.status.name(), "error": g.error, "sessionId": g.transcript.session_id,
@@ -1151,7 +1381,7 @@ impl Chats {
         drop(g);
         let revision = revision_of(&held);
         if meta != Some(revision.as_str()) {
-            for key in ["plans", "question", "approval"] { response[key] = held[key].clone() }
+            for key in ["plans", "question", "approval", "queuedMessages", "queuePaused", "steerError", "canSteer"] { response[key] = held[key].clone() }
         }
         response["metaRevision"] = json!(revision);
         response["entries"] = Value::Array(entries.into_iter().map(|(index, entry)| {
@@ -1225,11 +1455,14 @@ impl Chats {
         Self::turn_inner(tools, chat, text, images, settings, None)
     }
 
-    fn turn_inner(tools: &Tools, chat: &Arc<Chat>, text: &str, images: Vec<Image>, mut settings: Settings, decision: Option<(u64, &str, &str)>) -> Result<(), String> {
+    fn turn_inner(tools: &Tools, chat: &Arc<Chat>, text: &str, images: Vec<Image>, settings: Settings, decision: Option<(u64, &str, &str)>) -> Result<(), String> {
+        Self::turn_locked(tools, chat, chat.lock(), text, images, settings, decision)
+    }
+
+    fn turn_locked(tools: &Tools, chat: &Arc<Chat>, mut g: MutexGuard<'_, State>, text: &str, images: Vec<Image>, mut settings: Settings, decision: Option<(u64, &str, &str)>) -> Result<(), String> {
         let retry = Retry { text: text.into(), images: images.clone(), settings: settings.clone(), decision: decision.map(|(v, a, f)| (v, a.into(), f.into())) };
         let mut text = text.to_string();
-        let session = {
-            let mut g = chat.lock();
+        let (session, queued_uuid) = {
             if g.handoff.is_some() {
                 return Err("Continue this chat in its handoff destination, or cancel the queued handoff.".into());
             }
@@ -1250,7 +1483,7 @@ impl Chats {
                     text = format!("Revise plan version {version}. Stay in planning mode; do not implement.\n\nReviewed plan:\n{markdown}\n\nFeedback:\n{feedback}");
                 }
             }
-            if decision.is_none() { g.plans.supersede_ready(); }
+            if decision.is_none() && g.launching_queued.is_none() { g.plans.supersede_ready(); }
             if settings.mode.as_deref() == Some("plan") && g.last.as_ref().is_some_and(|s| s.mode.as_deref() != Some("plan")) {
                 g.previous_mode = g.last.as_ref().and_then(|s| s.mode.clone());
             }
@@ -1261,7 +1494,13 @@ impl Chats {
                 (Some(_), c) if c.is_empty() => "Default".to_string(),
                 (_, c) => c,
             };
-            g.transcript.user(if decision.is_some_and(|(_, a, _)| a == "implement") { "Implement the plan." } else { &text }, caption, images.len());
+            let queued_uuid = if let Some(launch) = g.launching_queued.as_mut() {
+                launch.caption = caption;
+                launch.claude_uuid.clone()
+            } else {
+                g.transcript.user(if decision.is_some_and(|(_, a, _)| a == "implement") { "Implement the plan." } else { &text }, caption, images.len());
+                None
+            };
             g.planning_start = None;
             g.native_plan = None;
             if chat.agent == "claude" && settings.mode.as_deref() == Some("plan") {
@@ -1272,11 +1511,13 @@ impl Chats {
             g.executing_plan = decision.is_some_and(|(_, action, _)| action == "implement");
             g.retry = Some(retry);
             g.error = None;
+            g.steer_error = None;
             g.stopping = false;
             g.status = Status::Running;
-            g.transcript.session_id.clone()
+            (g.transcript.session_id.clone(), queued_uuid)
         };
-        let spawned = command(tools, &chat.agent, &chat.cwd, &text, session.as_deref(), &settings).and_then(|mut c| {
+        drop(g);
+        let spawned = command(tools, &chat.agent, &chat.cwd, session.as_deref(), &settings).and_then(|mut c| {
             // Resuming Claude otherwise restores the session's saved Plan mode even with no flag.
             if decision.is_some_and(|(_, a, _)| a == "implement") && settings.mode.is_none() {
                 c.args(["--permission-mode", "default"]);
@@ -1287,6 +1528,14 @@ impl Chats {
             Ok(c) => c,
             Err(e) => {
                 let mut g = chat.lock();
+                if g.launching_queued.take().is_some() {
+                    g.steer_error = Some(format!("Could not send queued message: {e}"));
+                    g.queue_paused = true;
+                    g.status = Status::Idle;
+                    g.planning_start = None;
+                    g.plans.finish(None);
+                    return Ok(());
+                }
                 g.transcript.error(&e);
                 g.error = Some(e.clone());
                 g.status = Status::Failed;
@@ -1305,30 +1554,54 @@ impl Chats {
         }
         let (out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let mut stdin = child.stdin.take();
-        let (chat, text) = (chat.clone(), text.to_string());
+        let (chat, tools) = (chat.clone(), tools.clone());
         std::thread::spawn(move || {
-            if let Some(w) = stdin.as_mut() {
-                let mut content: Vec<Value> = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.data}})).collect();
-                if !text.trim().is_empty() { content.push(json!({"type": "text", "text": text})) }
-                let line = json!({"type": "user", "message": {"role": "user", "content": content}});
-                let _ = writeln!(w, "{line}").and_then(|_| w.flush());
-            }
-            chat.lock().stdin = stdin;
             let stderr = std::thread::spawn(move || {
                 let mut s = String::new();
                 let _ = err.by_ref().take(64_000).read_to_string(&mut s);
                 let _ = std::io::copy(&mut err, &mut std::io::sink()); // keep draining so a chatty agent never blocks on a full pipe
                 s
             });
+            let mut protocol_error = None;
+            if let Some(w) = stdin.as_mut() {
+                let mut first = if chat.agent == "codex" { codex::initialize() } else { claude_message(&text, &images) };
+                if let Some(uuid) = &queued_uuid { first["uuid"] = json!(uuid); }
+                if let Err(error) = codex::write(w, &first) {
+                    protocol_error = Some(error.to_string());
+                    stdin = None;
+                }
+            }
+            chat.lock().stdin = stdin.map(|writer| Arc::new(Mutex::new(writer)));
             let mut finished = false;
-            let mut plan_success = false;
+            let mut turn_success = false;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&line) else { continue };
                 if let Some(names) = v["slash_commands"].as_array().filter(|_| v["subtype"] == "init") {
                     let names = names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
                     chat.commands.lock().unwrap_or_else(|e| e.into_inner()).record(&chat.cwd, names);
                 }
                 let mut g = chat.lock();
+                if chat.agent == "codex" {
+                    match codex_message(&mut g, &v, session.as_deref(), &text, &settings, finished) {
+                        Ok(Some(event)) => v = event,
+                        Ok(None) => {
+                            if finished && g.steering.is_none() { g.stdin = None; }
+                            continue;
+                        }
+                        Err(error) => {
+                            protocol_error = Some(error);
+                            g.stdin = None;
+                            break;
+                        }
+                    }
+                } else if v["type"] == "user" && v["isReplay"] == true {
+                    if queued_uuid.as_deref().is_some_and(|uuid| v["uuid"] == uuid) {
+                        g.accept_queued_launch();
+                    } else {
+                        g.acknowledge_steer(&v["uuid"], None);
+                    }
+                    continue;
+                }
                 if matches!(v["type"].as_str(), Some("control_request" | "control_cancel_request")) {
                     control(&mut g, &v);
                     continue;
@@ -1338,13 +1611,24 @@ impl Chats {
                         if b["name"] == "ExitPlanMode" { if let Some(p) = b["input"]["plan"].as_str() { g.native_plan = Some(p.into()); } }
                     }
                 }
-                if v["type"] == "result" { plan_success = v["is_error"] == false && v["subtype"].as_str().is_none_or(|s| s == "success"); }
-                finished |= if chat.agent == "claude" { g.transcript.apply_claude(&v) } else { g.transcript.apply_codex(&v) };
+                match v["type"].as_str() {
+                    Some("result") => turn_success = v["is_error"] == false && v["subtype"].as_str().is_none_or(|s| s == "success"),
+                    Some("turn.completed") => turn_success = true,
+                    _ => {}
+                }
+                if chat.agent == "claude" {
+                    // Claude can take a message after the final model call. Keep reading until the
+                    // forwarded input is acknowledged and has produced its own result.
+                    finished |= g.transcript.apply_claude(&v) && (g.steering.is_none() || !turn_success);
+                } else if g.transcript.apply_codex(&v) {
+                    g.codex_turn = None;
+                    finished = true;
+                }
                 if let Some(start) = g.planning_start {
                     let markdown = g.native_plan.clone().unwrap_or_else(|| g.transcript.entries[start..].iter().filter(|e| e.kind == "assistant").map(|e| e.text.as_str()).collect::<Vec<_>>().join("\n\n"));
                     g.plans.update(&markdown);
                 }
-                if finished { g.stdin = None } // closing stdin lets `claude -p` exit
+                if finished && (chat.agent == "claude" || g.steering.is_none()) { g.stdin = None; }
             }
             let code = child.wait().ok().and_then(|s| s.code());
             let stderr = stderr.join().unwrap_or_default();
@@ -1352,12 +1636,19 @@ impl Chats {
             if let Some(h) = g.history.as_mut() { h.offset = std::fs::metadata(&h.path).map_or(h.offset, |m| m.len()) }
             g.pid = None;
             g.stdin = None;
+            g.codex_turn = None;
+            if g.steering.take().is_some() && !g.stopping {
+                g.steer_error = Some("The agent ended before acknowledging the follow-up.".into());
+            }
+            if g.launching_queued.take().is_some() && !g.stopping {
+                g.steer_error = Some("The agent ended before accepting the queued message.".into());
+            }
             g.question = None;
             g.approval = None;
             g.executing_plan = false;
             if g.planning_start.take().is_some() {
                 // Like Claude Code, the plan appears once, after the turn; a failed turn's output is never a plan.
-                let success = plan_success && finished && code == Some(0) && !g.stopping && g.plans.has_draft();
+                let success = turn_success && finished && code == Some(0) && !g.stopping && g.plans.has_draft();
                 let anchor = success.then(|| g.transcript.push(Entry::new("plan", "")));
                 g.plans.finish(anchor);
             }
@@ -1368,7 +1659,11 @@ impl Chats {
             if g.stopping {
                 g.transcript.notice("Stopped");
                 g.status = Status::Idle;
-            } else if !finished && code != Some(0) {
+            } else if let Some(error) = protocol_error.filter(|_| !finished) {
+                g.transcript.error(&error);
+                g.error = Some(error);
+                g.status = Status::Failed;
+            } else if !finished && (chat.agent == "codex" || code != Some(0)) {
                 let why = stderr.trim();
                 let msg = if why.is_empty() { format!("The agent exited unexpectedly (code {}).", code.map_or("none".into(), |c| c.to_string())) } else { truncate(why, STDERR_LIMIT) };
                 g.transcript.error(&msg);
@@ -1376,6 +1671,11 @@ impl Chats {
                 g.status = Status::Failed;
             } else {
                 g.status = Status::Idle;
+            }
+            let completed = turn_success && finished && code == Some(0) && !g.stopping && g.steer_error.is_none();
+            if !completed && !g.queued.is_empty() { g.queue_paused = true; }
+            if completed && !g.queue_paused && g.handoff.is_none() && !g.queued.is_empty() {
+                let _ = Self::launch_queued(&tools, &chat, g, 0);
             }
         });
         Ok(())

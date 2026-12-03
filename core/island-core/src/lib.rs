@@ -10,5 +10,6 @@ pub mod codex_appserver;
 pub mod procscan;
 pub mod pr;
 pub mod chat;
+mod chat_codex;
 pub mod plan;
 pub mod options;

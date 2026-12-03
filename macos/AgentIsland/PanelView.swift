@@ -117,6 +117,10 @@ final class PanelModel: ObservableObject {
     @Published var usageChecking: Set<String> = []
     var usageReadAt: [String: Date] = [:]
     @Published var chatStatus = "idle"
+    @Published var queuedMessages: [QueuedChatMessage] = []
+    @Published var chatQueuePaused = false
+    @Published var canSteerChat = false
+    @Published var chatSteerError: String?
     @Published var chatError: String?
     @Published var disconnected = false
     @Published var draft = "" {
@@ -140,7 +144,7 @@ final class PanelModel: ObservableObject {
     @Published var choosingFile = false
     /// Full Disk Access is off and the offer to turn it on hasn't been dismissed.
     @Published var needsDiskAccess = false
-    var checkingAccess = false
+    @Published var checkingAccess = false
     /// Each agent's model menu from the core (`chatOptions`).
     @Published var options: [String: AgentOptions] = [:]
     /// The composer's open Mode or Model tray; Esc, sending or leaving the screen closes it.

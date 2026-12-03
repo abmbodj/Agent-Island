@@ -17,6 +17,7 @@ final class ComposerTextView: NSTextView {
 
     /// Pasting an image (a screenshot, or image files copied in Finder) attaches it instead of typing.
     override func paste(_ sender: Any?) {
+        guard isEditable else { return }
         let images = ChatImage.from(.general)
         if images.isEmpty { super.paste(sender) } else { onPasteImages(images) }
     }
@@ -33,6 +34,7 @@ final class ComposerTextView: NSTextView {
     private static let keys: [UInt16: ComposerKey] = [126: .up, 125: .down, 48: .tab, 36: .send, 76: .send]
 
     override func keyDown(with e: NSEvent) {
+        guard isEditable else { super.keyDown(with: e); return }
         let plain = e.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty && !hasMarkedText()
         if plain, let key = Self.keys[e.keyCode], onKey(key) { return }
         if (e.keyCode == 36 || e.keyCode == 76), !e.modifierFlags.contains(.shift), !hasMarkedText() {
@@ -58,6 +60,7 @@ final class ComposerTextView: NSTextView {
 
 struct ComposerField: NSViewRepresentable {
     @Binding var text: String
+    var isEditable: Bool
     var placeholder: String
     var focusTick: Int
     var onSend: () -> Void
@@ -93,6 +96,7 @@ struct ComposerField: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = true
         tv.drawsBackground = false
         tv.isRichText = false
+        tv.isEditable = isEditable
         tv.allowsUndo = true
         tv.font = .systemFont(ofSize: 13)
         tv.textColor = Theme.ink
@@ -107,6 +111,7 @@ struct ComposerField: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let tv = scroll.documentView as? ComposerTextView else { return }
         context.coordinator.parent = self
+        tv.isEditable = isEditable
         tv.onSend = onSend
         tv.onKey = onKey
         tv.onFocus = onFocus
@@ -151,7 +156,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            if let e = model.composeError {
+            if let e = model.composeError ?? (mode == .reply ? model.chatSteerError : nil) {
                 Label(e, systemImage: "exclamationmark.triangle")
                     .font(TextStyle.meta)
                     .foregroundStyle(secondary)
@@ -160,6 +165,7 @@ struct Composer: View {
             }
             VStack(spacing: 0) {
                 if mode == .new { context }
+                if mode == .reply && !model.queuedMessages.isEmpty { messageQueue }
                 card
             }
         }
@@ -218,15 +224,17 @@ struct Composer: View {
                 CommandTray(model: model, agent: chipAgent, matches: slashRows, selection: slashSelection,
                             canHandoff: mode == .reply && model.chat?.sessionId != nil && model.historySession == nil && !model.disconnected,
                             hover: { slashSelection = $0 }, choose: { model.draft = "/\($0) "; focusTick += 1 })
+                    .disabled(model.checkingAccess)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
                 Hairline().padding(.horizontal, Space.l)
             }
             if !model.images.isEmpty { attachments.padding(.top, Space.m).padding(.horizontal, Space.s) }
             ComposerField(
                 text: $model.draft,
-                placeholder: mode == .new ? "Describe a task for \(Fmt.agentName(chipAgent))…" : (running ? "Draft your next message…" : "Reply…"),
+                isEditable: !model.checkingAccess,
+                placeholder: mode == .new ? "Describe a task for \(Fmt.agentName(chipAgent))…" : (running ? "Queue a follow-up…" : "Reply…"),
                 focusTick: focusTick,
-                onSend: { if !running { model.picker = nil; submit() } },
+                onSend: { model.picker = nil; submit() },
                 onKey: slashKey,
                 onFocus: {
                     if mode == .new { model.composing = true } // typing here: don't let the screen change underneath
@@ -249,6 +257,42 @@ struct Composer: View {
     private func toggle(_ p: ComposerPicker) {
         if model.picker != p { model.loadOptions(refresh: true) } // opening checks for a newer CLI or list
         model.picker = model.picker == p ? nil : p
+    }
+
+    private var messageQueue: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(running && !model.chatQueuePaused ? "Queued messages" : "Queued messages paused")
+                .font(TextStyle.meta)
+                .foregroundStyle(secondary)
+            ForEach(model.queuedMessages) { message in
+                HStack(spacing: Space.s) {
+                    if !message.preview.isEmpty {
+                        Text(message.preview).lineLimit(1)
+                    }
+                    if message.imageCount > 0 {
+                        Label("\(message.imageCount)", systemImage: "photo")
+                            .accessibilityLabel("\(message.imageCount) attached images")
+                    }
+                    Spacer(minLength: 0)
+                    Button(message.sending ? "Sending…" : "Send Now") { model.sendQueuedMessage(message) }
+                        .buttonStyle(IslandButtonStyle(radius: Radius.control))
+                        .fixedSize()
+                        .disabled(message.sending || (running && !model.canSteerChat) || model.disconnected)
+                        .help(running ? "Send to the agent without stopping its current work. Uses the active turn’s settings." : "Send this queued message")
+                    Button { model.removeQueuedMessage(message) } label: {
+                        Image(systemName: "xmark").padding(5)
+                    }
+                    .buttonStyle(IslandButtonStyle(radius: Radius.control))
+                    .disabled(message.sending || model.disconnected)
+                    .accessibilityLabel("Remove queued message")
+                    .help("Remove queued message")
+                }
+                .font(TextStyle.meta)
+                .foregroundStyle(ink)
+            }
+        }
+        .padding(.horizontal, Space.gutter)
+        .padding(.bottom, Space.s)
     }
 
     private func toolbar(_ c: TurnControls) -> some View {
@@ -280,24 +324,36 @@ struct Composer: View {
             .help("Model and effort")
             .accessibilityLabel("Model: \(c.modelName)" + (c.effortName.map { ", effort \($0)" } ?? "")
                 + (c.settings.fast ? ", fast mode" : "") + (c.settings.isUltracode ? ", Ultracode" : ""))
+            if running {
+                Button { model.stopChat() } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(ink)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(IslandButtonStyle(radius: Radius.control))
+                .accessibilityLabel("Stop")
+                .help("Stop this turn")
+            }
             Button {
                 model.picker = nil
-                if running { model.stopChat() } else { submit() }
+                submit()
             } label: {
-                Image(systemName: running ? "stop.fill" : "arrow.up")
+                Image(systemName: running ? "text.badge.plus" : "arrow.up")
                     .contentTransition(.symbolEffect(.replace))
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(running || !blank ? Color.black : muted)
+                    .foregroundStyle(blank ? muted : Color.black)
                     .frame(width: 24, height: 24)
-                    .background(Circle().fill(running || !blank ? ink : Color.white.opacity(Lift.raised)))
+                    .background(Circle().fill(blank ? Color.white.opacity(Lift.raised) : ink))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .disabled(!running && blank)
+            .disabled(blank || model.checkingAccess)
             .animation(Motion.feedback(reduceMotion: reduceMotion), value: running)
             .animation(Motion.feedback(reduceMotion: reduceMotion), value: blank)
-            .accessibilityLabel(running ? "Stop" : (mode == .new ? "Start session" : "Send message"))
-            .help(running ? "Stop this turn" : "Send (Return)")
+            .accessibilityLabel(running ? "Queue message" : (mode == .new ? "Start session" : "Send message"))
+            .help(running ? "Queue for the next turn (Return)" : "Send (Return)")
         }
         .padding(.horizontal, Space.s)
         .padding(.bottom, Space.s)
