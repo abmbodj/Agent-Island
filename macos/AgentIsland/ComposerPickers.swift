@@ -349,7 +349,7 @@ struct CommandTray: View {
         } else if matches.isEmpty {
             note("No matching command")
         }
-        ForEach(Array(matches.prefix(Self.shown).enumerated()), id: \.element) { i, name in
+        ForEach(Array(matches.prefix(Self.shown).enumerated()), id: \.offset) { i, name in
             CommandRow(name: name, selected: i == selection) { if $0 { hover(i) } } action: { choose(name) }
         }
         if matches.count > Self.shown { note("\(matches.count - Self.shown) more, keep typing") }
