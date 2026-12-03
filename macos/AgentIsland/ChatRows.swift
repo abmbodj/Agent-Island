@@ -99,6 +99,24 @@ struct CommandGroupRow: View {
     }
 }
 
+/// A small robot head for delegated work; SF Symbols has none. Fill it with even-odd so the eyes and mouth cut through.
+struct RobotGlyph: Shape {
+    func path(in r: CGRect) -> Path {
+        let w = r.width, h = r.height
+        func box(_ x: CGFloat, _ y: CGFloat, _ bw: CGFloat, _ bh: CGFloat) -> CGRect { CGRect(x: r.minX + x * w, y: r.minY + y * h, width: bw * w, height: bh * h) }
+        var p = Path()
+        p.addEllipse(in: box(0.42, 0.0, 0.16, 0.16))
+        p.addRect(box(0.47, 0.14, 0.06, 0.14))
+        p.addRoundedRect(in: box(0.12, 0.26, 0.76, 0.6), cornerSize: CGSize(width: 0.16 * w, height: 0.16 * h))
+        p.addRoundedRect(in: box(0.0, 0.44, 0.1, 0.24), cornerSize: CGSize(width: 0.04 * w, height: 0.04 * h))
+        p.addRoundedRect(in: box(0.9, 0.44, 0.1, 0.24), cornerSize: CGSize(width: 0.04 * w, height: 0.04 * h))
+        p.addEllipse(in: box(0.27, 0.43, 0.15, 0.15))
+        p.addEllipse(in: box(0.58, 0.43, 0.15, 0.15))
+        p.addRoundedRect(in: box(0.32, 0.67, 0.36, 0.07), cornerSize: CGSize(width: 0.03 * w, height: 0.03 * h))
+        return p
+    }
+}
+
 /// Delegated work: a distinct icon, "Subagent", the task's title and the status the provider reported.
 struct SubagentCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -129,9 +147,9 @@ struct SubagentCard: View {
             } label: {
                 HStack(spacing: 10) {
                     DisclosureChevron(open: open)
-                    Image(systemName: "person.2.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink)
+                    RobotGlyph()
+                        .fill(ink, style: FillStyle(eoFill: true))
+                        .frame(width: 14, height: 14)
                         .frame(width: 30, height: 30)
                         .background(RoundedRectangle(cornerRadius: Radius.control).fill(Color.white.opacity(Lift.selected)))
                         .accessibilityHidden(true)
