@@ -80,7 +80,7 @@ This is the target design; each part lands in the PR named under Order of work.
 ### Shipping
 
 - [ ] **Installer.** `scripts/install.ps1` builds or takes a built exe and installs per user into `%LOCALAPPDATA%\Programs\AgentIsland`. It adds a Start menu shortcut and an uninstall option. Status: planned.
-- [ ] **CI.** Windows and macOS jobs run on pull requests only (never `main`), with a cached cargo, and upload an unsigned Windows artifact. Status: partial. The Windows job tests and lints `island-ipc` and `island-core`, and there is no artifact yet.
+- [ ] **CI.** Windows and macOS jobs run on pull requests only (never `main`), with a cached cargo, and upload an unsigned Windows artifact. Status: partial. The Windows job tests and lints the whole workspace, and there is no artifact yet.
 - [ ] **Code signing and release publishing.** Status: blocked. These are left to the maintainer, with no secrets in the repository.
 
 ## Lightweight budgets on Windows
