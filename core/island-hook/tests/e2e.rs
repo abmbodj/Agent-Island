@@ -265,6 +265,19 @@ fn spawn_hook(h: &Harness, fixture_name: &str) -> std::process::Child {
     child
 }
 
+/// A held hook's output, failing with the core's last snapshot instead of hanging the run.
+fn finish(h: &Harness, mut child: std::process::Child) -> std::process::Output {
+    let t = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if t.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("the hook is still waiting after 20 s; last snapshot: {}", h.last());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
 fn wait_for(h: &Harness, pred: impl Fn(&Value) -> bool) -> Value {
     let t = Instant::now();
     loop {
@@ -285,7 +298,7 @@ fn approval_waits_for_the_island_and_prints_claudes_decision() {
     assert_eq!(card["held"], true);
     std::thread::sleep(Duration::from_millis(100));
     h.core.send(&serde_json::json!({"type":"answer","id":card["id"],"decision":"allow"}));
-    let out = child.wait_with_output().unwrap();
+    let out = finish(&h, child);
     assert!(out.status.success());
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["hookSpecificOutput"]["decision"]["behavior"], "allow");
@@ -296,9 +309,10 @@ fn approval_waits_for_the_island_and_prints_claudes_decision() {
 fn answering_in_the_terminal_releases_the_hook_with_no_decision() {
     let h = start("terminal-answer");
     let child = spawn_hook(&h, "PermissionRequest-Bash");
-    wait_for(&h, |s| s["attention"] == 1);
+    let held = wait_for(&h, |s| s["attention"] == 1);
+    assert_eq!(held["attention"], 1, "the request is held: {held}");
     h.hook("PostToolUse-Bash", serde_json::json!({}));
-    let out = child.wait_with_output().unwrap();
+    let out = finish(&h, child);
     assert!(out.status.success());
     assert!(out.stdout.is_empty(), "no decision: the terminal already answered");
     assert_eq!(h.last()["attention"], 0);
@@ -319,7 +333,7 @@ fn while_paused_approvals_fall_through_to_the_agent_immediately() {
     let h = start("paused");
     h.core.send(&serde_json::json!({"type":"pause","paused":true}));
     let t = Instant::now();
-    let out = spawn_hook(&h, "PermissionRequest-Bash").wait_with_output().unwrap();
+    let out = finish(&h, spawn_hook(&h, "PermissionRequest-Bash"));
     assert!(out.stdout.is_empty());
     assert!(t.elapsed() < Duration::from_millis(1000));
 }
