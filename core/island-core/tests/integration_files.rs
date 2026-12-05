@@ -104,3 +104,46 @@ fn codex_hooks_and_trust_round_trip_byte_for_byte() {
     assert_eq!(std::fs::read_to_string(d.join("home/.codex/config.toml")).unwrap(), config);
     assert!(!d.join("home/.codex/hooks.json").exists(), "we created hooks.json, so it is removed");
 }
+
+#[test]
+fn codex_reinstall_removes_trust_blocks_after_newline_style_changes() {
+    if island_core::install::find_codex().is_none() { return; }
+    let d = tmp("codex-mixed-newlines");
+    let home = d.join("home/.codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let config = home.join("config.toml");
+    let original = "model = \"gpt-6-luna\"\n";
+    std::fs::write(&config, original).unwrap();
+    let i = Integrations::new(d.join("support"), d.join("home"));
+    i.apply_install(&["codex-hooks"]).unwrap();
+    let first = std::fs::read_to_string(&config).unwrap();
+    assert!(first.contains("trusted_hash"));
+    std::fs::write(&config, format!("{first}user_setting = true\r\n")).unwrap();
+    std::fs::remove_file(home.join("hooks.json")).unwrap();
+    i.apply_install(&["codex-hooks"]).unwrap();
+    let second = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{second}later_setting = true\r\n")).unwrap();
+    i.apply_uninstall(UninstallMode::Surgical).unwrap();
+    assert_eq!(std::fs::read_to_string(config).unwrap(), format!("{original}user_setting = true\r\nlater_setting = true\r\n"));
+}
+
+#[test]
+fn surgical_uninstall_handles_legacy_and_separate_trust_blocks_without_codex() {
+    use island_core::installer::codex_config_block;
+    let d = tmp("codex-manifest-mixed");
+    let support = d.join("support");
+    let config = d.join("home/config.toml");
+    std::fs::create_dir_all(support.join("backups")).unwrap();
+    let original = "model = \"x\"\n";
+    let block = codex_config_block(&[("hook".into(), "hash".into())]);
+    let crlf = block.replace('\n', "\r\n");
+    std::fs::write(&config, format!("{original}{block}user = true\r\n{crlf}later = true\r\n")).unwrap();
+    std::fs::write(support.join("backups/config"), original).unwrap();
+    let manifest = serde_json::json!({"files": {config.to_str().unwrap(): {
+        "existed": true, "backup": "backups/config", "writtenSha": "drifted",
+        "installedAt": 0, "kind": "toml-block", "appended": format!("{block}{block}"), "appendedBlocks": [block, block]
+    }}});
+    std::fs::write(support.join("install-manifest.json"), manifest.to_string()).unwrap();
+    Integrations::new(support, d.join("home")).apply_uninstall(UninstallMode::Surgical).unwrap();
+    assert_eq!(std::fs::read_to_string(config).unwrap(), format!("{original}user = true\r\nlater = true\r\n"));
+}

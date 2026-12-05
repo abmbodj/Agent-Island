@@ -1,4 +1,21 @@
 use island_core::installer::{append_block, codex_config_block, codex_trust_keys, install_codex_hooks, remove_block, uninstall_claude, CODEX_EVENTS};
+
+#[test]
+fn trust_block_preserves_crlf_and_removes_cleanly() {
+    let original = "model = \"x\"\r\n";
+    let block = codex_config_block(&[("SessionStart".into(), "hash".into())]);
+    let installed = append_block(Some(original), &block);
+    assert!(!installed.replace("\r\n", "").contains('\n'));
+    assert_eq!(remove_block(&installed, &block).as_deref(), Some(original));
+}
+
+#[test]
+fn trust_block_removal_chooses_latest_matching_line_ending() {
+    let block = codex_config_block(&[("SessionStart".into(), "hash".into())]);
+    let later = block.replace('\n', "\r\n");
+    let current = format!("{block}other = true\r\n{later}");
+    assert_eq!(remove_block(&current, &block).unwrap(), format!("{block}other = true\r\n"));
+}
 use serde_json::Value;
 
 const HOOK: &str = "/Users/me/Library/Application Support/AgentIsland/bin/island-hook";

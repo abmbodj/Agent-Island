@@ -105,17 +105,24 @@ pub fn codex_config_block(entries: &[(String, String)]) -> String {
 
 pub fn append_block(config: Option<&str>, block: &str) -> String {
     let mut s = config.unwrap_or("").to_string();
+    let crlf = s.contains("\r\n");
     if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
+        s.push_str(if crlf { "\r\n" } else { "\n" });
     }
-    s.push_str(block);
+    if crlf {
+        s.push_str(&block.replace("\r\n", "\n").replace('\n', "\r\n"));
+    } else {
+        s.push_str(block);
+    }
     s
 }
 
 /// Remove exactly the block we appended; None if it is no longer there verbatim.
 pub fn remove_block(config: &str, block: &str) -> Option<String> {
-    let i = config.rfind(block)?;
-    Some(format!("{}{}", &config[..i], &config[i + block.len()..]))
+    let crlf = block.replace("\r\n", "\n").replace('\n', "\r\n");
+    let (i, len) = [config.rfind(block).map(|i| (i, block.len())),
+        config.rfind(&crlf).map(|i| (i, crlf.len()))].into_iter().flatten().max_by_key(|(i, _)| *i)?;
+    Some(format!("{}{}", &config[..i], &config[i + len..]))
 }
 
 fn add_groups(mut s: String, events: &[&str], st: &jsonedit::Style, group: impl Fn(&str) -> Value) -> Result<String, String> {
