@@ -10,6 +10,8 @@ pub const THIS_COMPUTER: &str = "this Mac";
 pub const SYSTEM_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// The hook's file name in `<support>/bin`.
+/// Hook commands are run by `sh`.
+pub const HOOK_SHELL: crate::installer::Shell = crate::installer::Shell::Posix;
 pub const HOOK_FILE: &str = "island-hook";
 
 pub fn home_dir() -> PathBuf {

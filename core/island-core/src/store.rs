@@ -208,7 +208,7 @@ fn desktop_project(dir: &Path, local_id: &str) -> Option<(Option<String>, Option
             let v: Value = serde_json::from_str(&text).ok()?;
             let title = v["title"].as_str().filter(|t| !t.trim().is_empty());
             let cwd = v["originCwd"].as_str();
-            let repo = cwd.and_then(|c| c.rsplit('/').find(|s| !s.is_empty()));
+            let repo = cwd.and_then(|c| c.rsplit(std::path::is_separator).find(|s| !s.is_empty()));
             let root = cwd.filter(|c| c.starts_with('/'));
             return Some((title.or(repo).map(str::to_string), root.map(str::to_string)));
         }
@@ -410,7 +410,7 @@ impl Store {
             Some(i) => i,
             None => {
                 let cwd = p["cwd"].as_str().unwrap_or_default().to_string();
-                let project = cwd.rsplit('/').find(|s| !s.is_empty()).unwrap_or("").to_string();
+                let project = cwd.rsplit(std::path::is_separator).find(|s| !s.is_empty()).unwrap_or("").to_string();
                 self.sessions.push(Session {
                     id: id.to_string(),
                     agent: msg.agent.clone(),
@@ -1334,7 +1334,7 @@ fn reply_for(a: &Attention, answer: &Answer) -> String {
 }
 
 fn basename(path: &Value) -> &str {
-    path.as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default()
+    path.as_str().unwrap_or_default().rsplit(std::path::is_separator).next().unwrap_or_default()
 }
 
 /// "Editing auth.ts", "Run the test suite" (Claude's own command description), "Running `npm test`", ...
@@ -1371,7 +1371,7 @@ pub fn activity_label(tool: &str, input: &Value) -> String {
             let files: Vec<&str> = input["command"].as_str().or(input["input"].as_str()).or(input.as_str()).unwrap_or_default()
                 .lines().filter_map(|l| l.strip_prefix("*** Update File: ").or(l.strip_prefix("*** Add File: "))).collect();
             match files.as_slice() {
-                [one] => format!("Editing {}", one.rsplit('/').next().unwrap_or(one)),
+                [one] => format!("Editing {}", one.rsplit(std::path::is_separator).next().unwrap_or(one)),
                 [] => "Editing files".into(),
                 many => format!("Editing {} files", many.len()),
             }

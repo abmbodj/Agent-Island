@@ -8,7 +8,7 @@ mod imp;
 mod imp;
 
 pub use imp::{
-    ExitWatcher, HOOK_FILE, SYSTEM_DIRS, ProcessGroup, THIS_COMPUTER, claude_desktop_sessions, codex_installs, command, file_identity,
+    ExitWatcher, HOOK_FILE, HOOK_SHELL, SYSTEM_DIRS, ProcessGroup, THIS_COMPUTER, claude_desktop_sessions, codex_installs, command, file_identity,
     is_executable, make_executable, random_bytes, replace_file, restrict_to_user, search_path, spawn_group, tool_candidates,
     tool_dirs, home_dir,
 };

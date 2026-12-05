@@ -20,6 +20,8 @@ pub const THIS_COMPUTER: &str = "this PC";
 /// The inherited PATH in `tool_dirs` already holds the system folders.
 pub const SYSTEM_DIRS: &[&str] = &[];
 
+/// Hook commands are run by Git Bash or cmd, whichever the agent uses.
+pub const HOOK_SHELL: crate::installer::Shell = crate::installer::Shell::Cmd;
 pub const HOOK_FILE: &str = "island-hook.exe";
 
 pub fn home_dir() -> PathBuf {
