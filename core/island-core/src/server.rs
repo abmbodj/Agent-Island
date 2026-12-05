@@ -401,6 +401,8 @@ impl Core {
         std::thread::Builder::new().name("island-pids".into()).spawn(move || loop {
             let exit = i.exits.wait();
             if i.stop.load(Ordering::SeqCst) {
+                // Release the kqueue now: Codex reader threads may keep the core's state alive a while longer.
+                i.exits.close();
                 break;
             }
             if let Exit::Process(pid) = exit {

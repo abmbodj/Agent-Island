@@ -104,7 +104,9 @@ pub fn search_path(bin: &Path) -> std::ffi::OsString {
 }
 
 /// Process exits through kqueue: no polling.
-pub struct ExitWatcher(i32);
+/// A kqueue for process exits plus a user event to wake the waiting thread. `close` releases it as soon as
+/// the core stops, even while other threads still hold the core; calls after that do nothing.
+pub struct ExitWatcher(std::sync::Mutex<i32>);
 
 impl ExitWatcher {
     pub fn new() -> std::io::Result<ExitWatcher> {
@@ -112,14 +114,21 @@ impl ExitWatcher {
         if kq < 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let watcher = ExitWatcher(kq);
+        let watcher = ExitWatcher(std::sync::Mutex::new(kq));
         watcher.user(libc::EV_ADD | libc::EV_CLEAR, 0);
         Ok(watcher)
     }
 
+    fn kq(&self) -> i32 {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn user(&self, flags: u16, fflags: u32) {
         let ev = libc::kevent { ident: 0, filter: libc::EVFILT_USER, flags, fflags, data: 0, udata: std::ptr::null_mut() };
-        unsafe { libc::kevent(self.0, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        let kq = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *kq >= 0 {
+            unsafe { libc::kevent(*kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        }
     }
 
     /// Register for the process's exit. Returns false only if it has already exited.
@@ -132,15 +141,24 @@ impl ExitWatcher {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        let ok = unsafe { libc::kevent(self.0, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } == 0;
+        let kq = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *kq < 0 {
+            return true;
+        }
+        let ok = unsafe { libc::kevent(*kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } == 0;
         ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 
-    /// Block until a watched process exits or `wake` is called.
+    /// Block until a watched process exits or `wake` is called. Only the thread that calls `close` waits,
+    /// so the descriptor can't be closed under it.
     pub fn wait(&self) -> Exit {
         loop {
+            let kq = self.kq();
+            if kq < 0 {
+                return Exit::Woken;
+            }
             let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
-            let n = unsafe { libc::kevent(self.0, std::ptr::null(), 0, &mut ev, 1, std::ptr::null()) };
+            let n = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut ev, 1, std::ptr::null()) };
             match (n, ev.filter) {
                 (1, libc::EVFILT_PROC) => return Exit::Process(ev.ident as i32),
                 (1, libc::EVFILT_USER) => return Exit::Woken,
@@ -152,10 +170,18 @@ impl ExitWatcher {
     pub fn wake(&self) {
         self.user(0, libc::NOTE_TRIGGER);
     }
+
+    pub fn close(&self) {
+        let mut kq = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *kq >= 0 {
+            unsafe { libc::close(*kq) };
+            *kq = -1;
+        }
+    }
 }
 
 impl Drop for ExitWatcher {
     fn drop(&mut self) {
-        unsafe { libc::close(self.0) };
+        self.close();
     }
 }
