@@ -29,16 +29,26 @@ pub fn home_dir() -> PathBuf {
     env_dir("USERPROFILE").unwrap_or_default()
 }
 
-/// A running executable can't be overwritten but can be renamed, so an in-use hook is moved aside first.
+/// A running executable can't be overwritten but can be renamed, so an in-use hook is moved aside first,
+/// under a name of its own: an earlier copy may still be running (an approval hook waits for hours).
+/// Copies set aside before are removed once nothing runs them.
 pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    let aside = to.with_extension("old");
-    let _ = std::fs::remove_file(&aside);
+    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let aside = to.with_file_name(format!("{name}.{}-{stamp}.old", std::process::id()));
     std::fs::rename(to, &aside)?;
     std::fs::rename(from, to)?;
-    let _ = std::fs::remove_file(&aside);
+    if let Some(dir) = to.parent().and_then(|d| std::fs::read_dir(d).ok()) {
+        for e in dir.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with(&format!("{name}.")) && n.ends_with(".old") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -320,6 +330,27 @@ mod tests {
         let c = tool_candidates(Path::new("C:\\bin"), "codex");
         assert_eq!(c[0], Path::new("C:\\bin\\codex.exe"));
         assert_eq!(c[1], Path::new("C:\\bin\\codex.cmd"));
+    }
+
+    #[test]
+    fn a_running_file_is_replaced_twice() {
+        let dir = std::env::temp_dir().join(format!("island-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("tool.exe");
+        std::fs::write(&to, "v1").unwrap();
+        // A running image is open for read and delete sharing only: it can be renamed but not overwritten.
+        use std::os::windows::fs::OpenOptionsExt;
+        let hold = |p: &Path| std::fs::OpenOptions::new().read(true).share_mode(1 | 4).open(p).unwrap();
+        let mut held = vec![hold(&to)];
+        for v in ["v2", "v3"] {
+            let from = dir.join("tool.new");
+            std::fs::write(&from, v).unwrap();
+            replace_file(&from, &to).unwrap();
+            assert_eq!(std::fs::read_to_string(&to).unwrap(), v);
+            held.push(hold(&to));
+        }
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

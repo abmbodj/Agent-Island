@@ -47,9 +47,10 @@ impl Shell {
     }
 }
 
-/// Our edits write `\n`; a file that uses CRLF keeps CRLF throughout.
+/// Our edits write `\n`; a file whose every line ends in CRLF keeps CRLF. A mixed file is left as it is.
 pub fn keep_endings(original: Option<&str>, s: String) -> String {
-    if original.is_some_and(|o| o.contains("\r\n")) { s.replace("\r\n", "\n").replace('\n', "\r\n") } else { s }
+    let all_crlf = |o: &str| o.contains("\r\n") && !o.replace("\r\n", "").contains('\n');
+    if original.is_some_and(all_crlf) { s.replace("\r\n", "\n").replace('\n', "\r\n") } else { s }
 }
 
 pub const CLAUDE_EVENTS: [&str; 12] = [
@@ -323,6 +324,7 @@ mod tests {
         let crlf = keep_endings(Some("a = 1\r\n"), "\nb = 2\n".to_string());
         assert_eq!(append_block(Some("x\r\ny"), &crlf), "x\r\ny\r\n\r\nb = 2\r\n");
         assert_eq!(remove_block(&append_block(Some("a = 1\r\n"), &crlf), &crlf).as_deref(), Some("a = 1\r\n"));
+        assert_eq!(keep_endings(Some("a\r\nb\n"), "x\ny\n".into()), "x\ny\n", "a mixed file is left alone");
     }
 
     #[test]
