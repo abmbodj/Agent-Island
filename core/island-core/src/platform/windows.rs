@@ -22,6 +22,7 @@ pub const SYSTEM_DIRS: &[&str] = &[];
 
 /// Hook commands are run by Git Bash or cmd, whichever the agent uses.
 pub const HOOK_SHELL: crate::installer::Shell = crate::installer::Shell::Cmd;
+/// The hook's file name in `<support>\bin`.
 pub const HOOK_FILE: &str = "island-hook.exe";
 
 pub fn home_dir() -> PathBuf {
