@@ -156,11 +156,34 @@ fn status_subcommand_returns_the_live_snapshot() {
     assert_eq!(v["sessions"][0]["project"], "proj");
 }
 
+/// A status line that echoes its input, then a marker, in the shell the hook will pick.
+#[cfg(unix)]
+const ECHO_STATUS_LINE: &str = "cat; echo ' <- original'";
+#[cfg(windows)]
+const ECHO_STATUS_LINE: &str = "findstr \"^\" & echo  -- original";
+
+/// A process that stays alive for about thirty seconds.
+fn sleeper() -> std::process::Child {
+    #[cfg(unix)]
+    let child = Command::new("sleep").arg("30").spawn();
+    #[cfg(windows)]
+    let child = Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn();
+    child.unwrap()
+}
+
+/// A live process whose exit we may not watch: launchd on macOS (kevent says EPERM), System on Windows.
+#[cfg(unix)]
+const UNWATCHABLE_PID: &str = "1";
+#[cfg(windows)]
+const UNWATCHABLE_PID: &str = "4";
+
 #[test]
 fn statusline_passthrough_prints_the_original_output_and_feeds_usage() {
     let h = start("statusline");
     let mut child = Command::new(env!("CARGO_BIN_EXE_island-hook"))
-        .args(["statusline", "--", "cat; echo ' <- original'"])
+        .args(["statusline", "--", ECHO_STATUS_LINE])
+        .env_remove("MSYSTEM")
+        .env_remove("SHELL")
         .env("ISLAND_SOCKET", &h.sock)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -170,7 +193,9 @@ fn statusline_passthrough_prints_the_original_output_and_feeds_usage() {
     let input = format!(r#"{{"rate_limits":{{"five_hour":{{"used_percentage":12,"resets_at":{resets}}}}}}}"#);
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{input} <- original\n"));
+    let printed = String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n");
+    let expected = if cfg!(windows) { format!("{input}\n -- original") } else { format!("{input} <- original") };
+    assert_eq!(printed.trim_end(), expected);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(h.last()["usage"]["claude"]["windows"][0]["usedPercent"], 12.0);
 }
@@ -178,7 +203,7 @@ fn statusline_passthrough_prints_the_original_output_and_feeds_usage() {
 #[test]
 fn a_dead_agent_process_ends_its_session() {
     let h = start("pidexit");
-    let mut sleeper = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut sleeper = sleeper();
     let pid = sleeper.id().to_string();
     // Same fixture, but pretend the agent is our sleeper process.
     let f = fixture("UserPromptSubmit");
@@ -209,7 +234,7 @@ fn an_unwatchable_but_live_pid_is_not_treated_as_exited() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_island-hook"))
         .arg("claude")
         .env("ISLAND_SOCKET", &h.sock)
-        .env("CLAUDE_PID", "1") // launchd: kevent refuses (EPERM) but it is alive
+        .env("CLAUDE_PID", UNWATCHABLE_PID)
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -300,7 +325,7 @@ struct FakeDaemon {
     from_client: std::sync::mpsc::Receiver<Value>,
 }
 
-fn ws_read(s: &mut std::os::unix::net::UnixStream) -> Option<Value> {
+fn ws_read(s: &mut island_ipc::Stream) -> Option<Value> {
     use std::io::Read;
     let mut h = [0u8; 2];
     s.read_exact(&mut h).ok()?;
@@ -322,7 +347,7 @@ fn ws_read(s: &mut std::os::unix::net::UnixStream) -> Option<Value> {
     serde_json::from_slice(&p).ok()
 }
 
-fn ws_write(s: &mut std::os::unix::net::UnixStream, v: &Value) {
+fn ws_write(s: &mut island_ipc::Stream, v: &Value) {
     let p = v.to_string().into_bytes();
     let mut f = vec![0x81];
     if p.len() < 126 {
@@ -339,7 +364,7 @@ fn fake_daemon(codex_home: &std::path::Path) -> FakeDaemon {
     use std::io::{BufRead, BufReader};
     let dir = codex_home.join("app-server-control");
     std::fs::create_dir_all(&dir).unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(dir.join("app-server-control.sock")).unwrap();
+    let listener = island_ipc::Listener::bind(dir.join("app-server-control.sock")).unwrap();
     let (to_client, rx) = std::sync::mpsc::channel::<Value>();
     let (tx, from_client) = std::sync::mpsc::channel::<Value>();
     std::thread::spawn(move || {
@@ -397,8 +422,6 @@ fn codex_hook_payload(h: &Harness, home: &std::path::Path, payload: &Value) -> S
 #[test]
 fn codex_titles_follow_the_session_index_without_another_hook() {
     use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
-
     let h = start("codex-titles");
     let home = h.sock.parent().unwrap().join("launch-directory/custom-codex-home");
     std::fs::create_dir_all(&home).unwrap();
@@ -424,7 +447,9 @@ fn codex_titles_follow_the_session_index_without_another_hook() {
     writeln!(file, "{}", json!({"id": "other", "thread_name": "Unrelated chat"})).unwrap();
     writeln!(file, "{}", json!({"id": id, "thread_name": "Updated chat title"})).unwrap();
     writeln!(file, "{{").unwrap();
+    #[cfg(unix)]
     if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(0o000)).unwrap();
         assert_eq!(lookup(&original["revision"]), Value::Null, "an unreadable index should be retried");
         file.set_permissions(std::fs::Permissions::from_mode(0o600)).unwrap();
