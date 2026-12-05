@@ -119,7 +119,8 @@ pub fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The socket lives in `%LOCALAPPDATA%`, whose ACL already admits only this user, SYSTEM and administrators.
+/// No-op: the Windows app puts the socket in `%LOCALAPPDATA%\\AgentIsland`, whose inherited ACL admits only
+/// this user, SYSTEM and administrators.
 pub fn restrict_to_user(_path: &Path) {}
 
 /// `std` doesn't expose the file index on Windows; creation and write times change when the file is replaced.
