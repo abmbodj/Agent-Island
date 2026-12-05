@@ -6,11 +6,11 @@ pub fn default_socket() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/AgentIsland/island.sock")
 }
 
-/// A command that runs the user's original status line.
-pub fn shell(line: &str) -> Command {
+/// The commands that may run the user's original status line, in order of preference.
+pub fn shells(line: &str) -> Vec<Command> {
     let mut c = Command::new("sh");
     c.arg("-c").arg(line);
-    c
+    vec![c]
 }
 
 unsafe extern "C" {

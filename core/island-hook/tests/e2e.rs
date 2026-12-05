@@ -195,9 +195,13 @@ fn statusline_passthrough_prints_the_original_output_and_feeds_usage() {
     let input = format!(r#"{{"rate_limits":{{"five_hour":{{"used_percentage":12,"resets_at":{resets}}}}}}}"#);
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
-    let printed = String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n");
-    let expected = if cfg!(windows) { format!("{input}\n -- original") } else { format!("{input} <- original") };
-    assert_eq!(printed.trim_end(), expected);
+    let printed = String::from_utf8(out.stdout).unwrap();
+    if cfg!(windows) {
+        // findstr may or may not end an unterminated last line, so line breaks don't count here.
+        assert_eq!(printed.replace(['\r', '\n'], ""), format!("{input} -- original"));
+    } else {
+        assert_eq!(printed.trim_end(), format!("{input} <- original"));
+    }
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(h.last()["usage"]["claude"]["windows"][0]["usedPercent"], 12.0);
 }

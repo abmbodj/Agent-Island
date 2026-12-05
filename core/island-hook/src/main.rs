@@ -66,7 +66,8 @@ fn main() {
             // Fire-and-forget copy for the usage strip, then run the user's own status line unchanged.
             let _ = send(&json!({"v": 1, "agent": "statusline", "payload": payload}), None);
             if let Some(original) = args.iter().position(|a| a == "--").and_then(|i| args.get(i + 1)) {
-                if let Ok(mut child) = platform::shell(original).stdin(Stdio::piped()).spawn() {
+                let spawned = platform::shells(original).into_iter().find_map(|mut c| c.stdin(Stdio::piped()).spawn().ok());
+                if let Some(mut child) = spawned {
                     if let Some(mut stdin) = child.stdin.take() {
                         let _ = stdin.write_all(&input);
                     }

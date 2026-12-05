@@ -7,4 +7,4 @@ mod imp;
 #[path = "windows.rs"]
 mod imp;
 
-pub use imp::{default_socket, process_chain, shell};
+pub use imp::{default_socket, process_chain, shells};
