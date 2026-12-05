@@ -36,6 +36,12 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
+    replace_aside(from, to)
+}
+
+/// A running executable can't be overwritten, but it can be renamed: move it aside under a unique name,
+/// put the new file in place, then remove the leftovers of earlier replaces that are no longer running.
+fn replace_aside(from: &Path, to: &Path) -> std::io::Result<()> {
     let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let aside = to.with_file_name(format!("{name}.{}-{stamp}.old", std::process::id()));
@@ -338,14 +344,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let to = dir.join("tool.exe");
         std::fs::write(&to, "v1").unwrap();
-        // A running image is open for read and delete sharing only: it can be renamed but not overwritten.
+        // A running image is open for read and delete sharing only. Whether a plain rename may replace such
+        // a file depends on the Windows build, so this drives the move-aside path directly.
         use std::os::windows::fs::OpenOptionsExt;
         let hold = |p: &Path| std::fs::OpenOptions::new().read(true).share_mode(1 | 4).open(p).unwrap();
         let mut held = vec![hold(&to)];
         for v in ["v2", "v3"] {
             let from = dir.join("tool.new");
             std::fs::write(&from, v).unwrap();
-            replace_file(&from, &to).unwrap();
+            replace_aside(&from, &to).unwrap();
             assert_eq!(std::fs::read_to_string(&to).unwrap(), v);
             held.push(hold(&to));
         }
