@@ -1,4 +1,6 @@
 //! Composer chats against fake `claude` / `codex` scripts: transcript folding, follow-ups, Stop, failures.
+// Fake agents here are POSIX shell scripts. The parsing they share with Windows is the same code.
+#![cfg(unix)]
 use island_core::chat::Chats;
 use island_core::chat::{Image, Settings};
 use island_core::pr::Tools;

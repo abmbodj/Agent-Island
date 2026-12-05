@@ -9,6 +9,8 @@ pub const THIS_COMPUTER: &str = "this Mac";
 /// Where the system's own tools live, appended to a child's PATH.
 pub const SYSTEM_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
+/// Hook commands are run by `sh`.
+pub const HOOK_SHELL: crate::installer::Shell = crate::installer::Shell::Posix;
 /// The hook's file name in `<support>/bin`.
 pub const HOOK_FILE: &str = "island-hook";
 

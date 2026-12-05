@@ -178,7 +178,7 @@ fn is_claude_delegation(name: &str) -> bool { matches!(name, "Agent" | "Task") }
 
 /// "/root/activity_standards_review" reads as "Activity standards review".
 fn title_from_path(path: &str) -> String {
-    let leaf = path.rsplit('/').next().unwrap_or(path).replace(['_', '-'], " ");
+    let leaf = path.rsplit(std::path::is_separator).next().unwrap_or(path).replace(['_', '-'], " ");
     let mut c = leaf.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }

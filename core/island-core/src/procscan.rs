@@ -2,6 +2,7 @@
 //! so the hook's environment and parents describe the daemon, not the terminal the user typed in.
 //! Called once per new session (never polled).
 use crate::store::Terminal;
+#[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
 
 pub struct Found {
@@ -66,6 +67,7 @@ fn env_of(pid: i32) -> BTreeMap<String, String> {
     out
 }
 
+#[cfg(target_os = "macos")]
 fn realpath(p: &str) -> String {
     std::fs::canonicalize(p).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
 }

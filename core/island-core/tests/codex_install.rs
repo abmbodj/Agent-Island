@@ -1,3 +1,5 @@
+// The expected commands are the POSIX ones; the Windows forms are tested in `installer.rs` itself.
+#![cfg(unix)]
 use island_core::installer::{append_block, codex_config_block, codex_trust_keys, install_codex_hooks, remove_block, uninstall_claude, CODEX_EVENTS};
 use serde_json::Value;
 

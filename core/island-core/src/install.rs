@@ -244,9 +244,9 @@ impl Integrations {
                     .into_iter()
                     .filter_map(|(label, key)| hashes.get(&label).map(|h| (key, h.clone())))
                     .collect();
-                let block = installer::codex_config_block(&entries);
                 let config = home.join("config.toml");
                 let cbefore = fs::read_to_string(&config).ok();
+                let block = installer::keep_endings(cbefore.as_deref(), installer::codex_config_block(&entries));
                 changes.push(Change { path: config, kind: "toml-block", after: installer::append_block(cbefore.as_deref(), &block), appended: Some(block) });
                 None
             }

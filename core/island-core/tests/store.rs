@@ -393,27 +393,33 @@ fn proposals_and_subagent_calls_do_not_wait_for_you() {
     assert_eq!(s.snapshot().attention, 0);
 }
 
+/// An absolute folder on the system running the tests.
+#[cfg(windows)]
+const ORIGIN: &str = r"C:\Users\me\AgentShelf2";
+#[cfg(not(windows))]
+const ORIGIN: &str = "/Users/me/AgentShelf2";
+
 #[test]
 fn desktop_sessions_take_the_apps_title_then_their_repo_name() {
     let dir = std::env::temp_dir().join(format!("island-ccd-{}", std::process::id()));
     let org = dir.join("acct").join("org");
     std::fs::create_dir_all(&org).unwrap();
     let file = org.join("local_abc-1.json");
-    std::fs::write(&file, r#"{"title":"","originCwd":"/Users/me/AgentShelf2"}"#).unwrap();
+    std::fs::write(&file, json!({"title": "", "originCwd": ORIGIN}).to_string()).unwrap();
     let mut s = Store::default();
     s.desktop_sessions = Some(dir.clone());
     let mut m = claude("SessionStart", json!({}));
     m.env.insert("CLAUDE_CODE_HOST_SESSION_ID".into(), "local_abc-1".into());
     s.handle(&m, T0);
     assert_eq!(only(&s).project, "AgentShelf2");
-    assert_eq!(only(&s).project_root.as_deref(), Some("/Users/me/AgentShelf2"));
+    assert_eq!(only(&s).project_root.as_deref(), Some(ORIGIN));
     // The app names the session after the first turn.
-    std::fs::write(&file, r#"{"title":"Open PR button design","originCwd":"/Users/me/AgentShelf2"}"#).unwrap();
+    std::fs::write(&file, json!({"title": "Open PR button design", "originCwd": ORIGIN}).to_string()).unwrap();
     let mut stop = claude("Stop", json!({}));
     stop.env = m.env.clone();
     s.handle(&stop, T0 + 1);
     assert_eq!(only(&s).project, "Open PR button design");
-    assert_eq!(only(&s).project_root.as_deref(), Some("/Users/me/AgentShelf2"));
+    assert_eq!(only(&s).project_root.as_deref(), Some(ORIGIN));
     // An id that isn't the app's shape is never used as a path.
     m.env.insert("CLAUDE_CODE_HOST_SESSION_ID".into(), "../acct/org/local_abc-1".into());
     let mut other = Store::default();

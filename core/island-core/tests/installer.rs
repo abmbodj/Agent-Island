@@ -1,3 +1,5 @@
+// The expected commands are the POSIX ones; the Windows forms are tested in `installer.rs` itself.
+#![cfg(unix)]
 use island_core::installer::{install_claude, uninstall_claude, ClaudeParts};
 use serde_json::Value;
 

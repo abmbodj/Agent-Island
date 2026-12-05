@@ -16,7 +16,7 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// `AGENT_ISLAND_TOOLS` (colon-separated dirs) is searched first, so tests and demos can stand in fake agents.
+    /// `AGENT_ISLAND_TOOLS` (dirs separated like PATH: `:` on macOS, `;` on Windows) is searched first, so tests and demos can stand in fake agents.
     pub fn standard(home: &Path) -> Self {
         Tools { dirs: override_dirs().into_iter().chain(crate::platform::tool_dirs(home)).collect() }
     }
