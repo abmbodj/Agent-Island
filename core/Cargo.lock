@@ -103,6 +103,7 @@ dependencies = [
 name = "island-core"
 version = "0.9.0"
 dependencies = [
+ "island-ipc",
  "libc",
  "serde",
  "serde_json",

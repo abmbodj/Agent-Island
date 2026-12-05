@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,21 +94,12 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 
 /// The user's `codex` CLI, or the one bundled in the Codex desktop app.
 pub fn find_codex() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    [
-        home.join(".local/bin/codex"),
-        PathBuf::from("/opt/homebrew/bin/codex"),
-        PathBuf::from("/usr/local/bin/codex"),
-        PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
-        PathBuf::from("/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
+    crate::platform::codex_installs(&crate::platform::home_dir()).into_iter().find(|p| p.is_file())
 }
 
 /// One request to a throwaway stdio `codex app-server` for `codex_home`.
 pub(crate) fn app_server_call(codex: &Path, codex_home: &Path, method: &str, params: Value) -> Result<Value, String> {
-    let mut child = Command::new(codex)
+    let mut child = crate::platform::command(codex)
         .arg("app-server")
         .env("CODEX_HOME", codex_home)
         .stdin(Stdio::piped())
@@ -196,7 +187,7 @@ impl Integrations {
     }
 
     pub fn hook_path(&self) -> PathBuf {
-        self.support.join("bin/island-hook")
+        self.support.join("bin").join(crate::platform::HOOK_FILE)
     }
 
     fn claude_settings(&self) -> PathBuf {

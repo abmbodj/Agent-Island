@@ -3,10 +3,10 @@
 //! threads, receive server requests/notifications, send responses.
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use crate::platform::Stream;
 
 /// Notifications we never want (token streaming would wake us constantly).
 const OPT_OUT: &[&str] = &[
@@ -30,14 +30,14 @@ pub fn socket_for(codex_home: &Path) -> PathBuf {
 pub struct Conn {
     pub id: u64,
     pub codex_home: PathBuf,
-    writer: Mutex<UnixStream>,
+    writer: Mutex<Stream>,
     next: AtomicU64,
 }
 
 impl Conn {
     /// Connect and upgrade to WebSocket. Returns the connection and its reader half.
-    pub fn connect(id: u64, codex_home: &Path) -> io::Result<(Conn, BufReader<UnixStream>)> {
-        let s = UnixStream::connect(socket_for(codex_home))?;
+    pub fn connect(id: u64, codex_home: &Path) -> io::Result<(Conn, BufReader<Stream>)> {
+        let s = Stream::connect(socket_for(codex_home))?;
         s.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
         (&s).write_all(
             b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
@@ -110,7 +110,7 @@ impl Conn {
     }
 
     /// Next text message; answers pings. Ok(None) on close.
-    pub fn read(&self, r: &mut BufReader<UnixStream>) -> io::Result<Option<Value>> {
+    pub fn read(&self, r: &mut BufReader<Stream>) -> io::Result<Option<Value>> {
         let mut message = Vec::new();
         loop {
             let mut h = [0u8; 2];

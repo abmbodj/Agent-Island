@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -18,18 +18,7 @@ pub struct Tools {
 impl Tools {
     /// `AGENT_ISLAND_TOOLS` (colon-separated dirs) is searched first, so tests and demos can stand in fake agents.
     pub fn standard(home: &Path) -> Self {
-        let extra = std::env::var("AGENT_ISLAND_TOOLS").unwrap_or_default();
-        let extra = extra.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect::<Vec<_>>();
-        let dirs = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from).into_iter();
-        Tools { dirs: extra.into_iter().chain(dirs).chain([home.join(".local/bin")]).chain(Self::bundled())
-            .chain([PathBuf::from("/usr/bin")]).collect() }
-    }
-
-    /// The Codex the ChatGPT and Codex desktop apps ship and keep updated themselves. It is often newer
-    /// than a standalone install (and sees newer models), so it joins the version race; it comes after the
-    /// user's own installs, which win a tie.
-    pub fn bundled() -> [PathBuf; 2] {
-        ["ChatGPT", "Codex"].map(|app| PathBuf::from(format!("/Applications/{app}.app/Contents/Resources/codex-cli/bin")))
+        Tools { dirs: override_dirs().into_iter().chain(crate::platform::tool_dirs(home)).collect() }
     }
 
     /// The tool's path. With several installs (an old Homebrew cask beside a self-updating native install),
@@ -37,9 +26,8 @@ impl Tools {
     /// Only the agents race on version; git and gh keep search order (and /usr/bin/git, an Xcode shim, is never run).
     /// An `AGENT_ISLAND_TOOLS` override always wins, so fake agents in tests and demos stay in charge.
     pub fn find(&self, name: &str) -> Option<PathBuf> {
-        let found: Vec<PathBuf> = self.dirs.iter().map(|d| d.join(name)).filter(|p| p.is_file()).collect();
-        let overridden = std::env::var("AGENT_ISLAND_TOOLS").unwrap_or_default().split(':')
-            .any(|d| !d.is_empty() && found.first().is_some_and(|p| p.parent() == Some(Path::new(d))));
+        let found: Vec<PathBuf> = self.dirs.iter().flat_map(|d| crate::platform::tool_candidates(d, name)).filter(|p| p.is_file()).collect();
+        let overridden = override_dirs().iter().any(|d| found.first().is_some_and(|p| p.parent() == Some(d.as_path())));
         if found.len() < 2 || overridden || !matches!(name, "claude" | "codex") {
             return found.into_iter().next();
         }
@@ -58,10 +46,15 @@ impl Tools {
     }
 }
 
+/// `AGENT_ISLAND_TOOLS`, separated like PATH (`:` on macOS, `;` on Windows).
+fn override_dirs() -> Vec<PathBuf> {
+    std::env::var_os("AGENT_ISLAND_TOOLS").map(|v| std::env::split_paths(&v).filter(|d| !d.as_os_str().is_empty()).collect()).unwrap_or_default()
+}
+
 /// "2.1.299 (Claude Code)" -> [2, 1, 299]; empty when the tool doesn't answer within two seconds.
 /// "codex-cli 0.169.0-alpha.11.1" -> ([0, 169, 0], false): a prerelease ranks below the release of the same number.
 fn version(bin: &Path) -> (Vec<u32>, bool) {
-    let Ok(mut child) = Command::new(bin).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = crate::platform::command(bin).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return (Vec::new(), false);
     };
     let end = Instant::now() + Duration::from_secs(2);
@@ -118,12 +111,11 @@ fn cancelled(cwd: &str) -> bool {
 
 /// A PATH for child processes (gh runs git and credential helpers): the tool's own dir, then the usual ones.
 pub fn search_path(bin: &Path) -> std::ffi::OsString {
-    let usual = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
-    std::env::join_paths(bin.parent().map(Path::to_path_buf).into_iter().chain(usual)).unwrap_or_default()
+    crate::platform::search_path(bin)
 }
 
 fn run(bin: &Path, cwd: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new(bin).args(args).current_dir(cwd).env("PATH", search_path(bin)).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let o = crate::platform::command(bin).args(args).current_dir(cwd).env("PATH", search_path(bin)).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     } else {
@@ -232,9 +224,8 @@ fn write(tools: &Tools, cwd: &str, agent: &str, prompt: &str) -> Result<(String,
             .map(String::from).into()),
     };
     let bin = tools.find(bin).ok_or_else(|| format!("{bin} isn't installed"))?;
-    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
-    let path = std::env::join_paths(tools.dirs.iter().chain(&system)).unwrap_or_default();
-    let mut child = Command::new(bin)
+    let path = std::env::join_paths(tools.dirs.iter().map(PathBuf::as_path).chain(crate::platform::SYSTEM_DIRS.iter().map(Path::new))).unwrap_or_default();
+    let mut child = crate::platform::command(bin)
         .args(&args)
         .current_dir(cwd)
         .env("PATH", path)

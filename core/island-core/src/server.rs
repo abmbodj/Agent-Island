@@ -1,5 +1,5 @@
 //! The running core: local socket server, process-exit watcher and deadline timer around the Store.
-//! Event-driven throughout: threads block on accept / kevent / a condvar; nothing polls.
+//! Event-driven throughout: threads block on accept / a process-exit wait / a condvar; nothing polls.
 use crate::codex_appserver::Conn;
 use crate::install::{Integrations, UninstallMode};
 use crate::protocol::{HookMessage, HookReply};
@@ -9,8 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use crate::platform::{Exit, ExitWatcher, Listener, Stream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -33,7 +32,7 @@ struct Shared {
     last_emit: String,
     watched: HashSet<i32>,
     /// Hooks waiting for the user's answer, by attention id.
-    held: HashMap<u64, UnixStream>,
+    held: HashMap<u64, Stream>,
     /// Codex app-server connections, one per CODEX_HOME.
     codex: HashMap<PathBuf, CodexLink>,
     /// Our outstanding JSON-RPC requests: (connection, request id) → what it was.
@@ -55,7 +54,7 @@ enum Rpc {
     Resume(String),
 }
 
-fn write_reply(mut stream: &UnixStream, stdout: String) {
+fn write_reply(mut stream: &Stream, stdout: String) {
     let reply = serde_json::to_string(&HookReply { stdout }).unwrap();
     let _ = stream.write_all(format!("{reply}\n").as_bytes());
 }
@@ -64,7 +63,7 @@ struct Inner {
     shared: Mutex<Shared>,
     wake: Condvar,
     emit: Emit,
-    kq: i32,
+    exits: ExitWatcher,
     sock: PathBuf,
     stop: AtomicBool,
     integrations: Integrations,
@@ -111,7 +110,7 @@ impl Inner {
         }
         let pids: Vec<i32> = g.store.snapshot().sessions.iter().filter_map(|s| s.pid).collect();
         for pid in pids {
-            if g.watched.insert(pid) && !watch_exit(self.kq, pid) {
+            if g.watched.insert(pid) && !self.exits.watch(pid) {
                 g.store.process_exited(pid, now_ms()); // already gone
             }
         }
@@ -136,7 +135,7 @@ impl Inner {
         self.wake.notify_all();
     }
 
-    fn handle_conn(self: &Arc<Self>, stream: UnixStream) {
+    fn handle_conn(self: &Arc<Self>, stream: Stream) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let mut line = String::new();
         if BufReader::new(&stream).read_line(&mut line).is_err() {
@@ -263,7 +262,7 @@ impl Inner {
         }
     }
 
-    fn read_codex(self: Arc<Self>, home: PathBuf, conn: Arc<Conn>, mut reader: BufReader<UnixStream>) {
+    fn read_codex(self: Arc<Self>, home: PathBuf, conn: Arc<Conn>, mut reader: BufReader<Stream>) {
         while let Ok(Some(m)) = conn.read(&mut reader) {
             let mut g = self.lock();
             let is_response = m.get("method").is_none();
@@ -335,26 +334,6 @@ fn last_rate_limits(path: &std::path::Path) -> Option<Value> {
     tail.lines().rev().filter(|l| l.contains("\"rate_limits\"")).find_map(|l| serde_json::from_str(l).ok())
 }
 
-fn kq_user(kq: i32, flags: u16, fflags: u32) {
-    let ev = libc::kevent { ident: 0, filter: libc::EVFILT_USER, flags, fflags, data: 0, udata: std::ptr::null_mut() };
-    unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
-}
-
-/// Register for the process's exit. Returns false only if it has already exited.
-#[cfg(target_os = "macos")]
-fn watch_exit(kq: i32, pid: i32) -> bool {
-    let ev = libc::kevent {
-        ident: pid as usize,
-        filter: libc::EVFILT_PROC,
-        flags: libc::EV_ADD | libc::EV_ONESHOT,
-        fflags: libc::NOTE_EXIT,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    };
-    let ok = unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } == 0;
-    ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
 impl Core {
     pub fn start(cfg: Config, emit: Emit) -> Result<Core, String> {
         std::fs::create_dir_all(&cfg.support_dir).map_err(|e| e.to_string())?;
@@ -363,18 +342,16 @@ impl Core {
             install_hook_binary(src, &integrations.hook_path())?;
         }
         let sock = cfg.socket.clone().unwrap_or_else(|| cfg.support_dir.join("island.sock"));
-        if UnixStream::connect(&sock).is_ok() {
+        if Stream::connect(&sock).is_ok() {
             return Err("Agent Island is already running".into());
         }
         let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
-        let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+        let listener = Listener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
+        crate::platform::restrict_to_user(&sock);
 
-        let kq = unsafe { libc::kqueue() };
-        // User event used only to wake the PID thread for shutdown.
-        kq_user(kq, libc::EV_ADD | libc::EV_CLEAR, 0);
+        let exits = ExitWatcher::new().map_err(|e| format!("process watcher: {e}"))?;
         let mut store = Store::default();
-        store.desktop_sessions = Some(cfg.home.join("Library/Application Support/Claude/claude-code-sessions"));
+        store.desktop_sessions = Some(crate::platform::claude_desktop_sessions(&cfg.home));
         let usage_file = cfg.support_dir.join("usage.json");
         if let Ok(saved) = std::fs::read_to_string(&usage_file) {
             store.restore_usage(&saved, now_ms());
@@ -398,7 +375,7 @@ impl Core {
             }),
             wake: Condvar::new(),
             emit,
-            kq,
+            exits,
             sock,
             stop: AtomicBool::new(false),
             integrations,
@@ -422,14 +399,13 @@ impl Core {
 
         let i = inner.clone();
         std::thread::Builder::new().name("island-pids".into()).spawn(move || loop {
-            let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
-            let n = unsafe { libc::kevent(i.kq, std::ptr::null(), 0, &mut ev, 1, std::ptr::null()) };
+            let exit = i.exits.wait();
             if i.stop.load(Ordering::SeqCst) {
-                unsafe { libc::close(i.kq) }; // only this thread closes it, so the fd can't be reused under us
+                // Release the kqueue now: Codex reader threads may keep the core's state alive a while longer.
+                i.exits.close();
                 break;
             }
-            if n == 1 && ev.filter == libc::EVFILT_PROC {
-                let pid = ev.ident as i32;
+            if let Exit::Process(pid) = exit {
                 let mut g = i.lock();
                 g.watched.remove(&pid);
                 g.store.process_exited(pid, now_ms());
@@ -613,7 +589,7 @@ fn codex_titles(home: &Path, request: &Value) -> Option<Value> {
     path.hash(&mut revision);
     let ids = request["ids"].as_array()?;
     for id in ids { id.as_str().hash(&mut revision); }
-    metadata.as_ref().map(|m| (m.dev(), m.ino(), m.len(), m.modified().ok())).hash(&mut revision);
+    metadata.as_ref().map(|m| (crate::platform::file_identity(m), m.len(), m.modified().ok())).hash(&mut revision);
     let revision = revision.finish().to_string();
     if request["revision"].as_str() == Some(&revision) { return None }
 
@@ -643,10 +619,10 @@ impl Drop for Core {
     fn drop(&mut self) {
         self.chats.kill_all();
         self.inner.stop.store(true, Ordering::SeqCst);
-        let _ = UnixStream::connect(&self.inner.sock); // wake accept()
+        let _ = Stream::connect(&self.inner.sock); // wake accept()
         let _ = std::fs::remove_file(&self.inner.sock);
         self.inner.wake.notify_all();
-        kq_user(self.inner.kq, 0, libc::NOTE_TRIGGER); // wake kevent()
+        self.inner.exits.wake();
     }
 }
 
@@ -671,6 +647,6 @@ fn install_hook_binary(src: &std::path::Path, dst: &std::path::Path) -> Result<(
     std::fs::create_dir_all(dst.parent().unwrap()).map_err(|e| e.to_string())?;
     let tmp = dst.with_extension("new");
     std::fs::write(&tmp, &new).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, dst).map_err(|e| e.to_string())
+    crate::platform::make_executable(&tmp).map_err(|e| e.to_string())?;
+    crate::platform::replace_file(&tmp, dst).map_err(|e| e.to_string())
 }

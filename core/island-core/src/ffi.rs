@@ -1,4 +1,6 @@
 //! Stable C ABI shared by every native shell (Swift now, C# later). JSON strings in and out.
+// Pointers come from C callers, which own them per the header's contract.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 use crate::server::{Config, Core};
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_void, CStr, CString};

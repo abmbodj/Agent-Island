@@ -13,3 +13,4 @@ pub mod chat;
 mod chat_codex;
 pub mod plan;
 pub mod options;
+pub mod platform;
