@@ -12,6 +12,7 @@ env:
 jobs:
   macos:
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -31,6 +32,7 @@ jobs:
           xcodebuild -project AgentIsland.xcodeproj -scheme AgentIsland -configuration Debug build CODE_SIGNING_ALLOWED=NO -quiet
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: core
@@ -45,6 +47,7 @@ jobs:
           key: windows-cargo-${{ hashFiles('core/Cargo.lock') }}-${{ github.sha }}
           restore-keys: windows-cargo-${{ hashFiles('core/Cargo.lock') }}-
       - name: Rust tests (unit + E2E hook→socket→core)
-        run: cargo test --workspace
+        timeout-minutes: 15
+        run: cargo test --workspace -- --test-threads=1
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings -A clippy::style -A clippy::complexity
