@@ -1,4 +1,6 @@
 //! Model menus: parsing what each CLI reports, and fetching it in the background.
+// Fake agents here are POSIX shell scripts; Windows covers tool lookup in the platform unit tests.
+#![cfg(unix)]
 use island_core::options::{parse_choices, parse_claude, parse_codex};
 use serde_json::Value;
 

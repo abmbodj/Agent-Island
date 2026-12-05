@@ -1,4 +1,6 @@
 //! Its own test binary: it sets AGENT_ISLAND_TOOLS, which must not race other tests' environment reads.
+// Fake agents here are POSIX shell scripts; Windows covers tool lookup in the platform unit tests.
+#![cfg(unix)]
 use island_core::pr::Tools;
 use std::os::unix::fs::PermissionsExt;
 

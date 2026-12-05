@@ -3,6 +3,9 @@
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod imp;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod imp;
 
 pub use imp::{
     ExitWatcher, HOOK_FILE, SYSTEM_DIRS, ProcessGroup, THIS_COMPUTER, claude_desktop_sessions, codex_installs, command, file_identity,

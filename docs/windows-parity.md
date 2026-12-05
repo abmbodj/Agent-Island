@@ -8,7 +8,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 
 This is the target design; each part lands in the PR named under Order of work.
 
-- **Shared core.** `island-core` (store, hooks protocol, chats, plans, PRs, usage, installer) is the same code on both systems. Everything that differs will live behind `island-core/src/platform/`. It has one `unix.rs` and one `windows.rs` behind a single `cfg` switch, and there are no scattered `#[cfg]` blocks in feature code.
+- **Shared core.** `island-core` (store, hooks protocol, chats, plans, PRs, usage, installer) is the same code on both systems. Everything that differs lives behind `island-core/src/platform/`. It has one `macos.rs` and one `windows.rs` behind a single `cfg` switch, and there are no scattered `#[cfg]` blocks in feature code.
 - **Local IPC.** `island-ipc` gives the core and the hook one stream-socket type. It wraps `std` Unix sockets on macOS and AF_UNIX sockets through Winsock on Windows (Windows 10 1803 or later). The socket sits in `%LOCALAPPDATA%\AgentIsland`, whose ACL admits only the user, SYSTEM and administrators.
 - **Windows shell.** `island-windows` is a Win32 app written in Rust on `windows-sys`. It uses a tray icon, a borderless panel placed against the taskbar, owner-drawn controls, a RichEdit transcript, GDI+ for anti-aliased shapes and Mote, and native menus and dialogs. It bundles no browser runtime and no UI framework.
 
@@ -16,15 +16,15 @@ This is the target design; each part lands in the PR named under Order of work.
 
 ### Core and platform
 
-- [ ] **Local socket between hook and core.** macOS uses a Unix socket with mode 0600 in Application Support. Windows uses AF_UNIX in `%LOCALAPPDATA%\AgentIsland\island.sock`. Status: planned.
-- [ ] **Process exit watching.** macOS uses kqueue `EVFILT_PROC`. Windows uses `RegisterWaitForSingleObject` on a `SYNCHRONIZE` handle. Both are event-driven with no polling. Status: planned.
-- [ ] **Managed agent processes (start, stop, stop all).** macOS uses a process group and `SIGTERM`. Windows uses a Job Object and `TerminateJobObject`, which stops the whole tree. Windows has no graceful stop for windowless processes, so Stop is forced there. Every child process starts with `CREATE_NO_WINDOW`, so no console windows flash. Status: planned.
-- [ ] **Finding the agents' CLIs.** macOS searches Homebrew, `~/.local/bin` and the ChatGPT or Codex app bundles. Windows searches `~/.local/bin`, `%APPDATA%\npm`, `%LOCALAPPDATA%\Programs` and `PATH`, accepting `.exe`, `.cmd` and `.bat`. Status: planned.
+- [x] **Local socket between hook and core.** macOS uses a Unix socket with mode 0600 in Application Support. Windows uses AF_UNIX in `%LOCALAPPDATA%\AgentIsland\island.sock`. Status: done; Windows CI round-trips a real socket. The core binds it on Windows too.
+- [x] **Process exit watching.** macOS uses kqueue `EVFILT_PROC`. Windows uses `RegisterWaitForSingleObject` on a `SYNCHRONIZE` handle. Both are event-driven with no polling. Status: done; Windows CI watches a real child exit and a wake.
+- [x] **Managed agent processes (start, stop, stop all).** macOS uses a process group and `SIGTERM`. Windows uses a Job Object and `TerminateJobObject`, which stops the whole tree. Windows has no graceful stop for windowless processes, so Stop is forced there. Every child process starts with `CREATE_NO_WINDOW`, so no console windows flash. A child is added to its Job right after it starts, so a grandchild it spawns in that first instant could escape a Stop. Status: done; Windows CI kills a real group.
+- [x] **Finding the agents' CLIs.** macOS searches Homebrew, `~/.local/bin` and the ChatGPT or Codex app bundles. Windows searches `~/.local/bin`, `%APPDATA%\npm`, `PATH`, and the Git and GitHub CLI folders under Program Files, accepting `.exe`, `.cmd`, `.bat` and `.com` in that order. `AGENT_ISLAND_TOOLS` uses the system's path separator. Status: done; unverified on Windows with real installs.
 - [ ] **Hook terminal identity.** macOS reads the ancestor chain and tty through `proc_pidinfo`. Windows walks the ancestor chain through a Toolhelp snapshot; a Windows console has no tty. `WT_SESSION`, `TERM_PROGRAM` and `VSCODE_PID` come through the environment. Status: planned.
 - [ ] **Codex TUI identity (procscan).** macOS reads cwd and environment through `proc_pidinfo` and `sysctl`. On Windows, finding another process's cwd requires reading its PEB. Status: planned.
 - [ ] **Hook install, CRLF-safe.** The core edits `~/.claude/settings.json`, `~/.codex/hooks.json` and `config.toml`, preserving each file's line endings. On Windows the hook command is a double-quoted native path, which runs in Git Bash and cmd. Status: planned.
 - [ ] **Claude status line (usage).** macOS wraps the user's status line with `sh -c`. Windows runs the original through `sh` when Git Bash provides it, and otherwise through `cmd /C`. Status: planned.
-- [ ] **Claude desktop sessions folder.** macOS reads `~/Library/Application Support/Claude`. Windows reads `%APPDATA%\Claude`. Status: planned.
+- [x] **Claude desktop sessions folder.** macOS reads `~/Library/Application Support/Claude`. Windows reads `%APPDATA%\Claude`. Status: done; unverified on Windows with Claude Desktop installed.
 - [ ] **Codex app-server attach.** The core speaks WebSocket over Codex's control socket. On Windows it connects only if Codex exposes the same AF_UNIX socket. If it doesn't, the session stays a handoff, which is the existing fallback. Status: planned.
 
 ### Island, panel and list

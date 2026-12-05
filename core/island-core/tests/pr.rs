@@ -1,4 +1,6 @@
 //! The Open PR flow against a real local git repo (no network) and fake gh / claude.
+// Fake agents here are POSIX shell scripts; Windows covers tool lookup in the platform unit tests.
+#![cfg(unix)]
 use island_core::pr::{self, Created, Tools};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
