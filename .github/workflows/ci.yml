@@ -1,10 +1,30 @@
 name: CI
-on: [push, pull_request]
+# Branches and pull requests only; main is never built on push. A branch push already checks its PR,
+# so the pull_request trigger only runs for forks, which can't push here.
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 jobs:
   macos:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: macos-cargo-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: macos-cargo-
       - name: Rust tests (unit + installer + E2E hook→socket→core)
         run: cd core && cargo test
       - name: Build macOS app (unsigned)
@@ -12,3 +32,24 @@ jobs:
           brew install xcodegen
           cd macos && xcodegen generate
           xcodebuild -project AgentIsland.xcodeproj -scheme AgentIsland -configuration Debug build CODE_SIGNING_ALLOWED=NO -quiet
+  windows:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: windows-cargo-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: windows-cargo-
+      # Grows to the whole workspace as each crate gains its Windows half.
+      - name: Rust tests (local IPC)
+        run: cargo test -p island-ipc
+      - name: Lint
+        run: cargo clippy -p island-ipc --all-targets -- -D warnings -A clippy::style -A clippy::complexity
