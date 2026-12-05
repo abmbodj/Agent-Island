@@ -4,8 +4,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -142,20 +141,19 @@ const QUICK: Duration = Duration::from_secs(5);
 /// (Claude keeps waiting for more input) or at `timeout`.
 fn run<T: Send + 'static>(tools: &Tools, agent: &str, args: &[&str], timeout: Duration,
        read: fn(BufReader<ChildStdout>, ChildStdin) -> Result<T, String>) -> Result<T, String> {
-    let bin = tools.find(agent).ok_or_else(|| format!("Could not find {agent} on this Mac."))?;
-    let mut child = Command::new(&bin).args(args).current_dir(std::env::temp_dir())
+    let bin = tools.find(agent).ok_or_else(|| format!("Could not find {agent} on {}.", crate::platform::THIS_COMPUTER))?;
+    let (mut child, group) = crate::platform::spawn_group(crate::platform::command(&bin).args(args).current_dir(std::env::temp_dir())
         .env("PATH", crate::pr::search_path(&bin))
         // Inherited from a Claude Code session (the island started from one): bare mode skips the CLI's sign-in.
         .env_remove("CLAUDE_CODE_SIMPLE").env_remove("CLAUDECODE")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0)
-        .spawn().map_err(|e| e.to_string())?;
-    let pid = child.id() as i32;
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()))
+        .map_err(|e| e.to_string())?;
     let (out, input) = (BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let _ = tx.send(read(out, input)); });
     let r = rx.recv_timeout(timeout).unwrap_or_else(|_| Err(format!("{agent} took too long to answer.")));
     // Not reaped yet, so the pid can't have been reused.
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    group.kill();
     let _ = child.wait();
     r
 }

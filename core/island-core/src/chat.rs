@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
+use crate::platform::ProcessGroup;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const OUTPUT_LIMIT: usize = 4_000;
@@ -647,7 +647,7 @@ struct State {
     previous_mode: Option<String>,
     status: Status,
     error: Option<String>,
-    pid: Option<i32>,
+    group: Option<ProcessGroup>,
     stopping: bool,
     handoff: Option<Handoff>,
     handoff_error: Option<String>,
@@ -761,7 +761,7 @@ fn claude_message(text: &str, images: &[Image]) -> Value {
 
 fn message_uuid() -> Result<String, String> {
     let mut bytes = [0u8; 16];
-    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+    if !crate::platform::random_bytes(&mut bytes) {
         return Err("Could not create an identifier for this follow-up.".into());
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -994,8 +994,8 @@ pub struct Chats {
 }
 
 fn command(tools: &Tools, agent: &str, cwd: &str, session: Option<&str>, settings: &Settings) -> Result<Command, String> {
-    let bin: PathBuf = tools.find(agent).ok_or_else(|| format!("Could not find {agent} on this Mac."))?;
-    let mut c = Command::new(&bin);
+    let bin: PathBuf = tools.find(agent).ok_or_else(|| format!("Could not find {agent} on {}.", crate::platform::THIS_COMPUTER))?;
+    let mut c = crate::platform::command(&bin);
     match agent {
         "claude" => {
             // The prompt goes in on stdin (it can carry images); stdio permission prompts are what let AskUserQuestion reach us.
@@ -1010,7 +1010,7 @@ fn command(tools: &Tools, agent: &str, cwd: &str, session: Option<&str>, setting
         }
         other => return Err(format!("Unknown agent {other}")),
     }
-    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    c.current_dir(cwd).env("PATH", crate::pr::search_path(&bin)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(c)
 }
 
@@ -1056,7 +1056,7 @@ impl Chats {
             title,
             external,
             commands: self.commands.clone(),
-            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, pid: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, codex_turn: None, steering: None, steer_error: None, question: None, approval: None, executing_plan: false, retry: None, queued: VecDeque::new(), queue_paused: false, launching_queued: None, next_message_id: 0, history: None }),
+            state: Mutex::new(State { transcript: Transcript::default(), plans: PlanBook::default(), planning_start: None, native_plan: None, previous_mode: None, status: Status::Idle, error: None, group: None, stopping: false, handoff: None, handoff_error: None, handoff_token: 0, last: None, stdin: None, codex_turn: None, steering: None, steer_error: None, question: None, approval: None, executing_plan: false, retry: None, queued: VecDeque::new(), queue_paused: false, launching_queued: None, next_message_id: 0, history: None }),
         });
         chat
     }
@@ -1272,11 +1272,10 @@ impl Chats {
                 if !std::path::Path::new(&chat.cwd).is_dir() {
                     return Err(format!("{} is no longer a folder.", chat.cwd));
                 }
-                let bin = tools.find(&chat.agent).ok_or_else(|| format!("Could not find {} on this Mac.", chat.agent))?;
+                let bin = tools.find(&chat.agent).ok_or_else(|| format!("Could not find {} on {}.", chat.agent, crate::platform::THIS_COMPUTER))?;
                 let path = crate::pr::search_path(&bin);
                 let bin = std::fs::canonicalize(bin).map_err(|e| format!("Could not resolve the agent executable: {e}"))?;
-                use std::os::unix::fs::PermissionsExt;
-                if std::fs::metadata(&bin).map_err(|e| e.to_string())?.permissions().mode() & 0o111 == 0 {
+                if !crate::platform::is_executable(&bin).map_err(|e| e.to_string())? {
                     return Err(format!("{} is not executable.", bin.display()));
                 }
                 Ok(json!({"id": chat.id, "agent": chat.agent, "cwd": chat.cwd,
@@ -1329,8 +1328,8 @@ impl Chats {
                 g.stopping = true; // also covers a Stop that lands before the process is spawned
                 g.approval = None;
                 g.question = None;
-                if let Some(pid) = g.pid {
-                    unsafe { libc::kill(-pid, libc::SIGTERM) };
+                if let Some(group) = &g.group {
+                    group.terminate();
                 }
             }
         }
@@ -1421,26 +1420,26 @@ impl Chats {
     pub fn login(&self, tools: &Tools, id: u64) -> Result<(), String> {
         let chat = self.get(id)?;
         if chat.agent != "claude" { return Err("Sign in to Codex from Terminal with `codex login`.".into()); }
-        let bin = tools.find("claude").ok_or("Could not find claude on this Mac.")?;
+        let bin = tools.find("claude").ok_or_else(|| format!("Could not find claude on {}.", crate::platform::THIS_COMPUTER))?;
         let mut g = chat.lock();
         if g.status == Status::Running { return Err("The agent is still working.".into()); }
         if g.handoff.is_some() { return Err("Continue this chat in its handoff destination, or cancel the queued handoff.".into()); }
         if !g.transcript.is_signed_out() { return Err("This chat is already signed in.".into()); }
         // ponytail: output is dropped; the browser opening is the whole flow. Surface the printed URL if it ever fails to open.
-        let child = Command::new(&bin).args(["auth", "login"]).current_dir(&chat.cwd).env("PATH", crate::pr::search_path(&bin))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+        let (child, group) = crate::platform::spawn_group(crate::platform::command(&bin).args(["auth", "login"]).current_dir(&chat.cwd)
+            .env("PATH", crate::pr::search_path(&bin)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).map_err(|e| e.to_string())?;
         g.transcript.notice("Finish signing in in your browser.");
         g.status = Status::Running;
         g.stopping = false;
         g.error = None;
-        g.pid = Some(child.id() as i32);
+        g.group = Some(group);
         drop(g);
         let (tools, chat) = (tools.clone(), chat.clone());
         std::thread::spawn(move || {
             let mut child = child;
             let ok = child.wait().is_ok_and(|s| s.success());
             let mut g = chat.lock();
-            g.pid = None;
+            g.group = None;
             g.status = Status::Idle;
             if g.stopping || !ok { g.transcript.signed_out("Sign-in didn't finish. Try again."); return }
             let Some(r) = g.retry.take() else { g.transcript.notice("Signed in."); return };
@@ -1522,9 +1521,9 @@ impl Chats {
             if decision.is_some_and(|(_, a, _)| a == "implement") && settings.mode.is_none() {
                 c.args(["--permission-mode", "default"]);
             }
-            c.spawn().map_err(|e| e.to_string())
+            crate::platform::spawn_group(&mut c).map_err(|e| e.to_string())
         });
-        let mut child = match spawned {
+        let (mut child, group) = match spawned {
             Ok(c) => c,
             Err(e) => {
                 let mut g = chat.lock();
@@ -1547,10 +1546,10 @@ impl Chats {
         };
         {
             let mut g = chat.lock();
-            g.pid = Some(child.id() as i32);
             if g.stopping {
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+                group.terminate();
             }
+            g.group = Some(group);
         }
         let (out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let mut stdin = child.stdin.take();
@@ -1634,7 +1633,7 @@ impl Chats {
             let stderr = stderr.join().unwrap_or_default();
             let mut g = chat.lock();
             if let Some(h) = g.history.as_mut() { h.offset = std::fs::metadata(&h.path).map_or(h.offset, |m| m.len()) }
-            g.pid = None;
+            g.group = None;
             g.stdin = None;
             g.codex_turn = None;
             if g.steering.take().is_some() && !g.stopping {
