@@ -317,4 +317,18 @@ mod tests {
         assert_eq!(c[0], Path::new("C:\\bin\\codex.exe"));
         assert_eq!(c[1], Path::new("C:\\bin\\codex.cmd"));
     }
+
+    #[test]
+    fn paths_follow_the_profile_folders() {
+        let home = Path::new("C:\\Users\\me");
+        let roaming = env_dir("APPDATA").unwrap_or_else(|| home.join("AppData\\Roaming"));
+        assert_eq!(claude_desktop_sessions(home), roaming.join("Claude\\claude-code-sessions"));
+        let dirs = tool_dirs(home);
+        assert_eq!(dirs[0], home.join(".local\\bin"));
+        assert_eq!(dirs[1], roaming.join("npm"));
+        assert!(dirs.iter().any(|d| d.ends_with("Git\\cmd")));
+        let lower: std::collections::HashSet<String> = dirs.iter().map(|d| d.to_string_lossy().to_lowercase()).collect();
+        assert_eq!(lower.len(), dirs.len(), "no folder is searched twice");
+        assert_eq!(codex_installs(home)[1], roaming.join("npm\\codex.cmd"));
+    }
 }

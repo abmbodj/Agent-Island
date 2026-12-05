@@ -8,7 +8,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 
 This is the target design; each part lands in the PR named under Order of work.
 
-- **Shared core.** `island-core` (store, hooks protocol, chats, plans, PRs, usage, installer) is the same code on both systems. Everything that differs lives behind `island-core/src/platform/`. It has one `macos.rs` and one `windows.rs` behind a single `cfg` switch, and there are no scattered `#[cfg]` blocks in feature code.
+- **Shared core.** `island-core` (store, hooks protocol, chats, plans, PRs, usage, installer) is the same code on both systems. Everything that differs lives behind `island-core/src/platform/`. It has one `macos.rs` and one `windows.rs` behind a single `cfg` switch, and feature code has no scattered `#[cfg]` blocks. The one exception is `procscan.rs`, which stays macOS-only until its Windows half lands (step 3).
 - **Local IPC.** `island-ipc` gives the core and the hook one stream-socket type. It wraps `std` Unix sockets on macOS and AF_UNIX sockets through Winsock on Windows (Windows 10 1803 or later). The socket sits in `%LOCALAPPDATA%\AgentIsland`, whose ACL admits only the user, SYSTEM and administrators.
 - **Windows shell.** `island-windows` is a Win32 app written in Rust on `windows-sys`. It uses a tray icon, a borderless panel placed against the taskbar, owner-drawn controls, a RichEdit transcript, GDI+ for anti-aliased shapes and Mote, and native menus and dialogs. It bundles no browser runtime and no UI framework.
 
