@@ -47,6 +47,7 @@ impl Harness {
         }
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_island-hook"));
         cmd.arg("claude").env_clear().env("ISLAND_SOCKET", &self.sock);
+        keep_system_env(&mut cmd);
         for (k, v) in f["env"].as_object().unwrap() {
             cmd.env(k, v.as_str().unwrap());
         }
@@ -107,6 +108,7 @@ fn ephemeral_codex_runs_never_become_sessions() {
     payload["transcript_path"] = Value::Null;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_island-hook"));
     cmd.arg("codex").env_clear().env("ISLAND_SOCKET", &h.sock).stdin(Stdio::piped()).stdout(Stdio::piped());
+    keep_system_env(&mut cmd);
     let mut child = cmd.spawn().unwrap();
     child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
     child.wait().unwrap();
@@ -360,6 +362,22 @@ fn ws_write(s: &mut island_ipc::Stream, v: &Value) {
     s.write_all(&f).unwrap();
 }
 
+/// Windows needs `SystemRoot` to start Winsock, even in a cleared environment.
+fn keep_system_env(cmd: &mut Command) {
+    if cfg!(windows) {
+        for k in ["SystemRoot", "SystemDrive"] {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+    }
+}
+
+/// A short absolute folder for socket paths: `/tmp` on macOS, the temp folder (with a drive) on Windows.
+fn short_tmp(name: &str) -> std::path::PathBuf {
+    if cfg!(windows) { std::env::temp_dir().join(name) } else { std::path::PathBuf::from("/tmp").join(name) }
+}
+
 fn fake_daemon(codex_home: &std::path::Path) -> FakeDaemon {
     use std::io::{BufRead, BufReader};
     let dir = codex_home.join("app-server-control");
@@ -463,7 +481,7 @@ fn codex_titles_follow_the_session_index_without_another_hook() {
 #[test]
 fn codex_session_attaches_to_its_daemon_and_answers_inline() {
     let h = start("codex-inline");
-    let home = std::path::PathBuf::from(format!("/tmp/isl-cx-{}", std::process::id())); // short: UDS paths are limited to 104 bytes
+    let home = short_tmp(&format!("isl-cx-{}", std::process::id())); // short: UDS paths are limited to 104 bytes
     let _ = std::fs::remove_dir_all(&home);
     let d = fake_daemon(&home);
 
@@ -504,7 +522,7 @@ fn codex_session_attaches_to_its_daemon_and_answers_inline() {
 #[test]
 fn codex_without_a_daemon_waits_until_released_to_its_own_prompt() {
     let h = start("codex-hold");
-    let home = std::path::PathBuf::from(format!("/tmp/isl-cx-none-{}", std::process::id()));
+    let home = short_tmp(&format!("isl-cx-none-{}", std::process::id()));
     codex_hook(&h, &home, "SessionStart");
     let f = codex_fixture("PermissionRequest-Bash");
     let mut c = Command::new(env!("CARGO_BIN_EXE_island-hook"))
