@@ -209,7 +209,7 @@ fn desktop_project(dir: &Path, local_id: &str) -> Option<(Option<String>, Option
             let title = v["title"].as_str().filter(|t| !t.trim().is_empty());
             let cwd = v["originCwd"].as_str();
             let repo = cwd.and_then(|c| c.rsplit(std::path::is_separator).find(|s| !s.is_empty()));
-            let root = cwd.filter(|c| c.starts_with('/'));
+            let root = cwd.filter(|c| std::path::Path::new(c).is_absolute());
             return Some((title.or(repo).map(str::to_string), root.map(str::to_string)));
         }
     }
