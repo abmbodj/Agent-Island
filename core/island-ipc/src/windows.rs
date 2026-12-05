@@ -65,8 +65,11 @@ fn short_path(path: &Path) -> io::Result<PathBuf> {
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     let mut out = vec![0u16; 1024];
     let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide.as_ptr(), out.as_mut_ptr(), out.len() as u32) } as usize;
-    if n == 0 || n >= out.len() {
+    if n == 0 {
         return Err(io::Error::last_os_error());
+    }
+    if n >= out.len() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket folder path is too long"));
     }
     out.truncate(n);
     Ok(PathBuf::from(std::ffi::OsString::from_wide(&out)).join(name))

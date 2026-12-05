@@ -9,7 +9,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 This is the target design; each part lands in the PR named under Order of work.
 
 - **Shared core.** `island-core` (store, hooks protocol, chats, plans, PRs, usage, installer) is the same code on both systems. Everything that differs will live behind `island-core/src/platform/`. It has one `unix.rs` and one `windows.rs` behind a single `cfg` switch, and there are no scattered `#[cfg]` blocks in feature code.
-- **Local IPC.** `island-ipc` gives the core and the hook one stream-socket type. It wraps `std` Unix sockets on macOS and AF_UNIX sockets through Winsock on Windows (Windows 10 1803 or later). The socket sits in `%LOCALAPPDATA%\AgentIsland`, whose ACL already limits it to the user.
+- **Local IPC.** `island-ipc` gives the core and the hook one stream-socket type. It wraps `std` Unix sockets on macOS and AF_UNIX sockets through Winsock on Windows (Windows 10 1803 or later). The socket sits in `%LOCALAPPDATA%\AgentIsland`, whose ACL admits only the user, SYSTEM and administrators.
 - **Windows shell.** `island-windows` is a Win32 app written in Rust on `windows-sys`. It uses a tray icon, a borderless panel placed against the taskbar, owner-drawn controls, a RichEdit transcript, GDI+ for anti-aliased shapes and Mote, and native menus and dialogs. It bundles no browser runtime and no UI framework.
 
 ## Checklist
@@ -80,7 +80,7 @@ This is the target design; each part lands in the PR named under Order of work.
 ### Shipping
 
 - [ ] **Installer.** `scripts/install.ps1` builds or takes a built exe and installs per user into `%LOCALAPPDATA%\Programs\AgentIsland`. It adds a Start menu shortcut and an uninstall option. Status: planned.
-- [ ] **CI.** Windows and macOS jobs run on branches and PRs only, with a cached cargo, and upload an unsigned Windows artifact. Status: planned.
+- [ ] **CI.** Windows and macOS jobs run on pull requests only (never `main`), with a cached cargo, and upload an unsigned Windows artifact. Status: partial. The Windows job tests and lints `island-ipc` only, and there is no artifact yet.
 - [ ] **Code signing and release publishing.** Status: blocked. These are left to the maintainer, with no secrets in the repository.
 
 ## Lightweight budgets on Windows
