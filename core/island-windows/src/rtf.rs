@@ -245,7 +245,13 @@ fn list_item(t: &str) -> Option<(String, String)> {
 
 /// Markdown as RTF paragraphs.
 pub fn markdown(source: &str) -> String {
+    markdown_in(source, None)
+}
+
+/// Markdown as RTF; with the entry's index, each code block gets a Copy link (`copy:entry:block`).
+fn markdown_in(source: &str, entry: Option<usize>) -> String {
     let mut out = String::new();
+    let mut code = 0;
     for block in blocks(source) {
         match block {
             Block::Heading(level, text) => {
@@ -262,7 +268,13 @@ pub fn markdown(source: &str) -> String {
             Block::Quote(text) => {
                 let _ = write!(out, r"\pard\li200\sa100{{\cf{SECONDARY} {}}}\par ", inline(&text));
             }
-            Block::Code(language, text) => out.push_str(&code_block(&language, &text)),
+            Block::Code(language, text) => {
+                out.push_str(&code_block(&language, &text));
+                if let Some(index) = entry {
+                    let _ = write!(out, r"\pard\qr\sa80{{\fs16 {}}}\par ", link(&format!("copy:{index}:{code}"), "Copy"));
+                }
+                code += 1;
+            }
             Block::Table(rows) => {
                 for (n, row) in rows.iter().enumerate() {
                     let cells: Vec<String> = row.iter().map(|c| inline(c)).collect();
@@ -372,6 +384,12 @@ pub fn transcript(entries: &[Entry], view: &View) -> String {
         entry(&mut out, e, view);
         i += 1;
     }
+    if let Some((label, files)) = edit_summary(entries) {
+        let _ = write!(out, r"\pard\sb120\sa20{{\b {}}}\par ", escape(&label));
+        for (file, added, removed) in files {
+            let _ = write!(out, r"\pard\li240\sa20{{\fs18 {}  {{\cf{ADDED} +{added}}} {{\cf{REMOVED} \u8722?{removed}}}}}\par ", escape(&file));
+        }
+    }
     out.push('}');
     out
 }
@@ -390,7 +408,8 @@ fn entry(out: &mut String, e: &Entry, view: &View) {
             }
             out.push_str(r"\pard\sa80\par ");
         }
-        "assistant" | "plan" => out.push_str(&markdown(&e.text)),
+        "assistant" => out.push_str(&markdown_in(&e.text, Some(e.index))),
+        "plan" => out.push_str(&markdown(&e.text)),
         "tool" if e.task.is_some() => {
             let t = e.task.as_ref().unwrap();
             let pending = view.approval_pending && e.status == "running";
@@ -529,6 +548,18 @@ mod tests {
         let text = transcript(&[e], &View { approval_pending: true, earlier: 3, ..Default::default() });
         assert!(text.contains("Read the repo") && text.contains("Needs approval"));
         assert!(text.contains("Show earlier messages (3 more)"));
+    }
+
+    #[test]
+    fn assistant_code_blocks_get_a_copy_link_and_edits_a_summary() {
+        let say = Entry { index: 3, kind: "assistant".into(), text: "a\n```\nx\n```\n```\ny\n```".into(), ..Default::default() };
+        let mut edit = tool(4, "Edit", "done");
+        edit.input = "src/a.rs".into();
+        edit.added = 2;
+        let doc = transcript(&[say, edit], &View::default());
+        assert!(doc.contains("copy:3:0") && doc.contains("copy:3:1"));
+        assert!(doc.contains("Edited 1 file +2"));
+        assert!(!markdown("```\nx\n```").contains("copy:"), "plans have no copy links");
     }
 
     #[test]

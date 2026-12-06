@@ -171,3 +171,33 @@ pub fn measure_wrapped(dc: HDC, s: &str, font: HFONT, width: i32) -> i32 {
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
+
+/// Put `text` on the clipboard as Unicode text; false if another app holds the clipboard.
+pub fn copy(owner: HWND, text: &str) -> bool {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+    let w: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(owner) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let mem = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
+        let ok = !mem.is_null() && {
+            let p = GlobalLock(mem);
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr(), p.cast::<u16>(), w.len());
+                GlobalUnlock(mem);
+            }
+            // Once set, the clipboard owns the memory.
+            !p.is_null() && !SetClipboardData(CF_UNICODETEXT as u32, mem).is_null()
+        };
+        if !ok && !mem.is_null() {
+            GlobalFree(mem);
+        }
+        CloseClipboard();
+        ok
+    }
+}

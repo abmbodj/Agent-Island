@@ -240,6 +240,15 @@ fn render(to_end: bool) {
 }
 
 pub fn link(target: &str) {
+    if let Some(rest) = target.strip_prefix("copy:") {
+        let mut parts = rest.split(':').filter_map(|n| n.parse::<usize>().ok());
+        let (Some(entry), Some(block)) = (parts.next(), parts.next()) else { return };
+        let code = with(|c| c.entries.iter().find(|e| e.index == entry).and_then(|e| rtf::code_blocks(&e.text).into_iter().nth(block))).flatten();
+        if let Some(code) = code {
+            super::util::copy(panel::hwnd(), &code);
+        }
+        return;
+    }
     let rerender = with(|c| {
         if target == "earlier" {
             c.view.earlier = 0;
