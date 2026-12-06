@@ -208,6 +208,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Run `f` on its own thread; fail, rather than hang, if it takes longer than `secs`.
+    fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_else(|_| panic!("{what}: still blocked after {secs} s"))
+    }
+
+    fn pair(name: &str) -> (Stream, Stream) {
+        let dir = std::env::temp_dir().join(format!("island-ipc-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = Listener::bind(&path).unwrap();
+        let client = Stream::connect(&path).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (server, client)
+    }
+
+    #[test]
+    fn a_read_timeout_ends_a_blocked_read() {
+        let (_server, client) = pair("timeout");
+        client.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let err = within(5, "read with a 200 ms timeout", move || (&client).read(&mut [0u8; 8]).map(|_| ()).unwrap_err());
+        assert!(matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{err:?}");
+    }
+
+    #[test]
+    fn a_write_goes_through_while_another_thread_waits_to_read() {
+        let (server, client) = pair("duplex");
+        let reader = server.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let _ = (&reader).read(&mut [0u8; 8]);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        within(5, "write while a read is pending", move || {
+            (&server).write_all(b"hi\n").unwrap();
+            server
+        });
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line).unwrap();
+        assert_eq!(line, "hi\n");
+    }
+
     #[test]
     fn connecting_to_a_missing_socket_fails() {
         assert!(Stream::connect(std::env::temp_dir().join("island-ipc-missing.sock")).is_err());

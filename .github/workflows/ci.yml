@@ -46,6 +46,9 @@ jobs:
             core/target
           key: windows-cargo-${{ hashFiles('core/Cargo.lock') }}-${{ github.sha }}
           restore-keys: windows-cargo-${{ hashFiles('core/Cargo.lock') }}-
+      - name: Local socket tests
+        timeout-minutes: 5
+        run: cargo test -p island-ipc
       - name: Rust tests (unit + E2E hook→socket→core)
         timeout-minutes: 15
         run: cargo test --workspace -- --test-threads=1
