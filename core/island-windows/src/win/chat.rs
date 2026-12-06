@@ -1,0 +1,433 @@
+//! The conversation screen: an island chat or a session's history in a read-only RichEdit, the held
+//! approval or question of the turn, and the composer. The transcript is pulled by revision on a timer
+//! while the screen is open; replies come back to the host as `WM_REPLY` and land in `reply`.
+use super::app::{self, App, Conversation, Screen};
+use super::panel::{self, Act, Field, Frame, Look};
+use super::util::{Font, color};
+use crate::rtf::{self, Entry, View};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+
+/// Reply tags for core calls made from the panel.
+pub mod tag {
+    pub const CHATS: u32 = 1;
+    pub const TRANSCRIPT: u32 = 2;
+    pub const START: u32 = 3;
+    pub const HISTORY: u32 = 4;
+    pub const DONE: u32 = 5;
+}
+
+/// `Act::Custom` codes for this screen.
+mod code {
+    pub const SEND: u32 = 1;
+    pub const STOP: u32 = 2;
+    pub const DELETE: u32 = 3;
+    pub const ALLOW: u32 = 4;
+    pub const DENY: u32 = 5;
+    pub const AGENT: u32 = 6;
+    pub const FOLDER: u32 = 7;
+    pub const PICK: u32 = 100;
+}
+
+#[derive(Default)]
+struct Convo {
+    id: Option<u64>,
+    entries: Vec<Entry>,
+    rev: u64,
+    meta: String,
+    status: String,
+    error: Option<String>,
+    approval: Option<Value>,
+    question: Option<Value>,
+    plans: Vec<Value>,
+    view: View,
+    /// Agent and folder for a chat not yet started.
+    agent: String,
+    cwd: String,
+    /// A call is out; don't send another poll until it returns.
+    waiting: bool,
+    /// A `chatStart` is out: a second Enter mustn't start another chat.
+    starting: bool,
+    picking: bool,
+    /// Delete was pressed once; the second press deletes.
+    confirm_delete: bool,
+    /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
+    generation: u32,
+}
+
+thread_local! {
+    static CONVO: RefCell<Convo> = RefCell::new(Convo::default());
+}
+
+fn with<R>(f: impl FnOnce(&mut Convo) -> R) -> Option<R> {
+    CONVO.with(|c| c.try_borrow_mut().ok().map(|mut c| f(&mut c)))
+}
+
+/// A core call whose reply belongs to this opening of the screen.
+fn call(req: Value, t: u32) {
+    let generation = with(|c| c.generation).unwrap_or(0);
+    super::call(req, t | (generation << 8));
+}
+
+/// Start a new generation with everything else reset.
+fn reset(agent: String, cwd: String) {
+    with(|c| {
+        let generation = c.generation.wrapping_add(1) & 0x00FF_FFFF;
+        *c = Convo { agent, cwd, generation, ..Default::default() };
+    });
+}
+
+fn home() -> String {
+    std::env::var("USERPROFILE").unwrap_or_default()
+}
+
+/// The screen was opened: reset, then find or start the conversation behind it.
+pub fn opened() {
+    let screen = app::with(|a| (a.screen.clone(), history_of(a)));
+    let agent = super::settings::get("composeAgent").unwrap_or_else(|| "claude".into());
+    let cwd = super::settings::get("composeFolder").filter(|d| std::path::Path::new(d).is_dir()).unwrap_or_else(home);
+    reset(agent, cwd);
+    match screen {
+        Some((Screen::Chat(Conversation::Saved(id)), _)) => {
+            with(|c| c.id = Some(id));
+            poll();
+        }
+        Some((Screen::Chat(Conversation::History(_)), Some(req))) => call(req, tag::HISTORY),
+        _ => {}
+    }
+    unsafe { SetTimer(panel::hwnd(), panel::TIMER_TRANSCRIPT, 700, None) };
+    super::fields::set_rtf(panel::field(Field::Transcript), &rtf::transcript(&[], &View::default()), true);
+    super::fields::set_text(panel::field(Field::Composer), "");
+    panel::relayout();
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(panel::field(Field::Composer)) };
+}
+
+/// The `chatHistory` request that opens a session's transcript.
+fn history_of(a: &App) -> Option<Value> {
+    let Screen::Chat(Conversation::History(key)) = &a.screen else { return None };
+    let s = a.snapshot.session(key)?;
+    Some(json!({"op": "chatHistory", "agent": s.agent, "cwd": s.cwd, "sessionId": s.id, "path": s.transcript_path.clone().unwrap_or_default()}))
+}
+
+pub fn closed() {
+    unsafe { KillTimer(panel::hwnd(), panel::TIMER_TRANSCRIPT) };
+    reset(String::new(), String::new());
+}
+
+pub fn picking() -> bool {
+    with(|c| c.picking).unwrap_or(true)
+}
+
+pub fn poll() {
+    let req = with(|c| {
+        let id = c.id?;
+        if c.waiting {
+            return None;
+        }
+        c.waiting = true;
+        Some(json!({"op": "transcript", "id": id, "since": c.rev, "metaRevision": c.meta}))
+    })
+    .flatten();
+    if let Some(req) = req {
+        call(req, tag::TRANSCRIPT);
+    }
+}
+
+/// A core reply for this screen; one made for an earlier opening is dropped.
+pub fn reply(t: u32, generation: u32, v: Value) {
+    if with(|c| c.generation) != Some(generation) {
+        return;
+    }
+    match t {
+        tag::TRANSCRIPT => {
+            if with(|c| c.waiting = false).is_some() && v.is_object() {
+                take(&v);
+            }
+        }
+        tag::START | tag::HISTORY => {
+            with(|c| c.starting = false);
+            if let Some(id) = v["id"].as_u64() {
+                with(|c| c.id = Some(id));
+                app::with(|a| {
+                    if matches!(a.screen, Screen::Compose) {
+                        a.screen = Screen::Chat(Conversation::Saved(id));
+                    }
+                });
+                super::poll_chats();
+                poll();
+            } else if let Some(e) = v["error"].as_str() {
+                with(|c| c.error = Some(e.to_string()));
+                panel::relayout();
+            }
+        }
+        tag::DONE => {
+            if let Some(e) = v["error"].as_str() {
+                with(|c| c.error = Some(e.to_string()));
+            }
+            poll();
+            panel::relayout();
+        }
+        _ => {}
+    }
+}
+
+fn take(v: &Value) {
+    let changed = with(|c| {
+        let mut changed = false;
+        if let Some(list) = v["entries"].as_array() {
+            for e in list.iter().filter_map(|e| serde_json::from_value::<Entry>(e.clone()).ok()) {
+                changed = true;
+                match c.entries.iter_mut().find(|x| x.index == e.index) {
+                    Some(x) => *x = e,
+                    None => c.entries.push(e),
+                }
+            }
+            c.entries.sort_by_key(|e| e.index);
+        }
+        c.rev = v["rev"].as_u64().unwrap_or(c.rev);
+        let status = v["status"].as_str().unwrap_or_default().to_string();
+        let error = v["error"].as_str().map(str::to_string);
+        if status != c.status || error != c.error {
+            changed = true;
+        }
+        c.status = status;
+        c.error = error;
+        if let Some(m) = v["metaRevision"].as_str().filter(|m| *m != c.meta) {
+            c.meta = m.to_string();
+            c.approval = v.get("approval").filter(|a| !a.is_null()).cloned();
+            c.question = v.get("question").filter(|q| !q.is_null()).cloned();
+            c.plans = v["plans"].as_array().cloned().unwrap_or_default();
+            changed = true;
+        }
+        if changed && c.view.earlier == 0 && c.entries.len() > 400 {
+            c.view.earlier = c.entries.len() - 400;
+        }
+        changed
+    })
+    .unwrap_or(false);
+    if changed {
+        render(true);
+        panel::relayout();
+    }
+}
+
+fn render(to_end: bool) {
+    let doc = with(|c| {
+        let shown = &c.entries[c.view.earlier.min(c.entries.len())..];
+        let mut doc = rtf::transcript(shown, &c.view);
+        if let Some(p) = c.plans.last().and_then(|p| p["text"].as_str().or(p["markdown"].as_str())) {
+            // The latest plan reads as its own document under the conversation.
+            doc.truncate(doc.rfind('}').unwrap_or(doc.len()));
+            doc.push_str(r"\pard\sa120\b Plan\b0\par ");
+            doc.push_str(&rtf::markdown(p));
+            doc.push('}');
+        }
+        doc
+    });
+    if let Some(doc) = doc {
+        super::fields::set_rtf(panel::field(Field::Transcript), &doc, to_end);
+    }
+}
+
+pub fn link(target: &str) {
+    let rerender = with(|c| {
+        if target == "earlier" {
+            c.view.earlier = 0;
+            return true;
+        }
+        let Some(n) = target.strip_prefix("toggle:").and_then(|n| n.parse::<usize>().ok()) else { return false };
+        if !c.view.open.remove(&n) {
+            c.view.open.insert(n);
+        }
+        true
+    })
+    .unwrap_or(false);
+    if rerender {
+        render(false);
+    }
+}
+
+pub fn edited(_text: &str) {}
+
+/// Send the composer: start a chat, or add a turn to the open one.
+pub fn send() {
+    let text = super::fields::text(panel::field(Field::Composer)).trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    // Only the new-chat screen starts a chat; a history waiting for its id sends nothing yet.
+    let composing = app::with(|a| a.screen == Screen::Compose).unwrap_or(false);
+    let req = with(|c| match c.id {
+        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text}), tag::DONE)),
+        None if composing && !c.starting => {
+            c.starting = true;
+            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text}), tag::START))
+        }
+        None => None,
+    })
+    .flatten();
+    if let Some((req, t)) = req {
+        super::fields::set_text(panel::field(Field::Composer), "");
+        with(|c| c.error = None);
+        call(req, t);
+    }
+}
+
+/// A plan on a list card: open its session's conversation, where the plan is drawn.
+pub fn read_plan(attention: u64) {
+    let key = app::with(|a| a.snapshot.cards().into_iter().find(|(_, x)| x.id == attention).map(|(s, _)| crate::model::Key::new(&s.agent, &s.id))).flatten();
+    if let Some(key) = key {
+        app::with(|a| a.screen = Screen::Chat(Conversation::History(key)));
+        opened();
+    }
+}
+
+pub fn custom(n: u32) {
+    let id = with(|c| c.id).flatten();
+    if n != code::DELETE {
+        with(|c| c.confirm_delete = false);
+    }
+    match n {
+        code::SEND => send(),
+        code::STOP => {
+            if let Some(id) = id {
+                call(json!({"op": "chatStop", "id": id}), tag::DONE);
+            }
+        }
+        code::DELETE => {
+            // The first press asks; the second deletes the chat and its transcript for good.
+            let confirmed = with(|c| std::mem::replace(&mut c.confirm_delete, true)).unwrap_or(false);
+            if let (Some(id), true) = (id, confirmed) {
+                super::call(json!({"op": "chatDelete", "id": id}), tag::CHATS);
+                app::with(|a| a.screen = Screen::List);
+                closed();
+            }
+        }
+        code::ALLOW | code::DENY => {
+            let req = with(|c| c.approval.as_ref().map(|a| a["requestId"].as_str().unwrap_or_default().to_string())).flatten();
+            if let (Some(id), Some(request)) = (id, req) {
+                with(|c| c.approval = None);
+                call(json!({"op": "chatPermission", "id": id, "requestId": request, "allow": n == code::ALLOW}), tag::DONE);
+            }
+        }
+        code::AGENT => {
+            let agent = with(|c| {
+                c.agent = if c.agent == "claude" { "codex".into() } else { "claude".into() };
+                c.agent.clone()
+            });
+            if let Some(a) = agent {
+                super::settings::set("composeAgent", &a);
+            }
+        }
+        code::FOLDER => {
+            with(|c| c.picking = true);
+            let picked = super::folder::pick(panel::hwnd());
+            with(|c| c.picking = false);
+            if let Some(dir) = picked {
+                super::settings::set("composeFolder", &dir);
+                with(|c| c.cwd = dir);
+            }
+        }
+        p if p >= code::PICK => {
+            let answer = with(|c| {
+                let q = c.question.as_ref()?;
+                let first = q["questions"].get(0)?;
+                let label = first["options"].get((p - code::PICK) as usize)?["label"].as_str()?.to_string();
+                let question = first["question"].as_str()?.to_string();
+                c.question = None;
+                Some(json!({ question: label }))
+            })
+            .flatten();
+            if let (Some(id), Some(answers)) = (id, answer) {
+                call(json!({"op": "chatAnswer", "id": id, "answers": answers}), tag::DONE);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn layout(app: &App, f: &mut Frame) {
+    let snapshot = with(|c| (c.id, c.status.clone(), c.error.clone(), c.approval.clone(), c.question.clone(), c.agent.clone(), c.cwd.clone(), c.confirm_delete));
+    let Some((id, status, error, approval, question, agent, cwd, confirm_delete)) = snapshot else { return };
+    let pad = f.px(12.0);
+    let (left, right) = (pad, f.width - pad);
+    let h = f.px(28.0);
+    let top = f.px(10.0);
+    f.button(RECT { left, top, right: left + h, bottom: top + h }, Look::Icon('\u{E72B}'), Act::Back, "Back");
+    let title = match (&app.screen, id) {
+        (Screen::Compose, None) => "New chat".to_string(),
+        _ => app.chats.iter().find(|c| Some(c.id) == id).map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Conversation".into()),
+    };
+    let running = status == "running";
+    let mut title_right = right;
+    if running {
+        let x = right - f.measure("Stop", Font::Strong) - f.px(20.0);
+        let w = f.chip(x, top, h, "Stop", Act::Custom(code::STOP), false);
+        title_right -= w + f.px(8.0);
+    } else if id.is_some() && matches!(app.screen, Screen::Chat(Conversation::Saved(_))) {
+        let label = if confirm_delete { "Delete for good" } else { "Delete" };
+        let x = right - f.measure(label, Font::Strong) - f.px(20.0);
+        let w = f.chip(x, top, h, label, Act::Custom(code::DELETE), confirm_delete);
+        title_right -= w + f.px(8.0);
+    }
+    f.text(RECT { left: left + h + f.px(8.0), top, right: title_right, bottom: top + h }, title, Font::Strong, color::INK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    f.y = top + h + f.px(8.0);
+
+    // Everything below the transcript, measured first so the transcript takes the rest.
+    let mut below = h + f.px(20.0);
+    let composing = app.screen == Screen::Compose && id.is_none();
+    if composing {
+        below += h + f.px(8.0);
+    }
+    if error.is_some() {
+        below += f.px(22.0);
+    }
+    if approval.is_some() {
+        below += h + f.px(44.0);
+    }
+    let options = question.as_ref().and_then(|q| q["questions"].get(0)).and_then(|q| q["options"].as_array()).map_or(0, |o| o.len().min(6));
+    if question.is_some() {
+        below += f.px(30.0) + (h + f.px(4.0)) * options as i32;
+    }
+    let height = f.limit;
+    let transcript_bottom = (height - below).max(f.y + f.px(80.0));
+    f.field(Field::Transcript, RECT { left, top: f.y, right, bottom: transcript_bottom });
+    f.y = transcript_bottom + f.px(8.0);
+
+    if let Some(a) = &approval {
+        let tool = a["tool"].as_str().unwrap_or("A tool");
+        f.para(left, right, &format!("{tool} needs your approval"), Font::Strong, color::AMBER, 1);
+        f.para(left, right, a["detail"].as_str().unwrap_or_default(), Font::Mono, color::SECONDARY, 1);
+        f.y += f.px(4.0);
+        let w = f.chip(left, f.y, h, "Deny", Act::Custom(code::DENY), false);
+        f.chip(left + w + f.px(8.0), f.y, h, "Allow", Act::Custom(code::ALLOW), true);
+        f.y += h + f.px(8.0);
+    }
+    if let Some(q) = question.as_ref().and_then(|q| q["questions"].get(0)) {
+        f.para(left, right, q["question"].as_str().unwrap_or_default(), Font::Strong, color::INK, 1);
+        for (n, o) in q["options"].as_array().into_iter().flatten().take(6).enumerate() {
+            let label = o["label"].as_str().unwrap_or_default().to_string();
+            let look = Look::Plain { label: format!("{}   {label}", n + 1), font: Font::Body, color: color::INK, fill: Some(color::LIFT_BLOCK), left: true };
+            f.button(RECT { left, top: f.y, right, bottom: f.y + h }, look, Act::Custom(code::PICK + n as u32), format!("Option {}: {label}", n + 1));
+            f.y += h + f.px(4.0);
+        }
+    }
+    if let Some(e) = &error {
+        f.para(left, right, e, Font::Small, color::REMOVED, 1);
+    }
+    if composing {
+        let name = if agent == "codex" { "Codex" } else { "Claude Code" };
+        let w = f.chip(left, f.y, h, name, Act::Custom(code::AGENT), false);
+        let folder = crate::model::tilde(&cwd, &home());
+        f.chip(left + w + f.px(8.0), f.y, h, &folder, Act::Custom(code::FOLDER), false);
+        f.y += h + f.px(8.0);
+    }
+    let send_w = f.measure("Send", Font::Strong) + f.px(20.0);
+    f.field(Field::Composer, RECT { left, top: f.y, right: right - send_w - f.px(8.0), bottom: f.y + h + f.px(4.0) });
+    f.chip(right - send_w, f.y + f.px(2.0), h, "Send", Act::Custom(code::SEND), true);
+    f.y += h + f.px(16.0);
+    f.y = f.y.max(height);
+}

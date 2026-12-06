@@ -7,9 +7,13 @@ use crate::lines::Route;
 use crate::model::Key;
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-/// Conversations and setup arrive in later changes; until then every screen is the list.
 pub fn layout(app: &App, f: &mut Frame) {
-    super::list::layout(app, f);
+    match &app.screen {
+        Screen::List => super::list::layout(app, f),
+        Screen::Chat(_) | Screen::Compose => super::chat::layout(app, f),
+        // First-run setup arrives in a later change.
+        Screen::Setup => super::list::layout(app, f),
+    }
 }
 
 /// Run the fast timer while an answer waits out its undo window or a receipt shows.
@@ -53,16 +57,16 @@ pub fn act(act: Act) {
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(panel::field(Field::Search)) };
             return;
         }
+        Act::NewChat => {
+            app::with(|a| a.screen = Screen::Compose);
+            super::chat::opened();
+        }
         Act::Page(d) => {
             app::with(|a| a.page = (a.page as isize + d).max(0) as usize);
         }
-        // Until conversations open in the panel, a row brings its session's terminal forward.
         Act::Open(id) => {
-            let key = app::with(|a| a.list.entries.iter().chain(&a.list.archived).find(|e| e.id == id).and_then(|e| e.session.clone())).flatten();
-            if let Some(key) = key {
-                jump(&key);
-            }
-            return;
+            app::with(|a| a.open(&id));
+            super::chat::opened();
         }
         Act::Subagents(key) => {
             app::with(|a| {
@@ -99,14 +103,8 @@ pub fn act(act: Act) {
             jump(&key);
             return;
         }
-        Act::ReadPlan(id) => {
-            let key = app::with(|a| a.snapshot.cards().into_iter().find(|(_, x)| x.id == id).map(|(s, _)| Key::new(&s.agent, &s.id))).flatten();
-            if let Some(key) = key {
-                jump(&key);
-            }
-            return;
-        }
-        Act::Custom(_) => {}
+        Act::ReadPlan(id) => super::chat::read_plan(id),
+        Act::Custom(n) => super::chat::custom(n),
     }
     panel::relayout();
 }
@@ -137,11 +135,14 @@ pub fn escape() {
     });
     match closed {
         Some(true) => panel::hide(),
-        _ => panel::relayout(),
+        _ => {
+            super::chat::closed();
+            panel::relayout();
+        }
     }
 }
 
-/// Enter: open the top search result, or submit a typed answer.
+/// Enter: open the top search result, send the composer, or submit a typed answer.
 pub fn enter() {
     let focus = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
     if focus == panel::field(Field::Search) {
@@ -151,6 +152,8 @@ pub fn enter() {
     } else if focus == panel::field(Field::Answer) {
         answer(|a, item, now| a.responder.submit_text(item, now));
         panel::relayout();
+    } else if focus == panel::field(Field::Composer) {
+        super::chat::send();
     }
 }
 
@@ -192,6 +195,7 @@ pub fn timer(id: usize) {
             super::poll_chats();
             panel::relayout();
         }
+        panel::TIMER_TRANSCRIPT => super::chat::poll(),
         _ => {}
     }
 }
@@ -235,16 +239,19 @@ pub fn edited(field: Field, text: &str) {
         Field::Answer => {
             app::with(|a| a.responder.free_text = text.to_string());
         }
-        Field::Composer | Field::Transcript => {}
+        Field::Composer => super::chat::edited(text),
+        Field::Transcript => {}
     }
 }
 
-/// A link clicked in a transcript or plan; transcripts arrive with conversations.
-pub fn link(_target: &str) {}
+/// A link clicked in a transcript or plan.
+pub fn link(target: &str) {
+    super::chat::link(target);
+}
 
-/// The panel stays open while a dialog it opened has focus.
+/// The panel stays open while a dialog or menu it opened has focus.
 pub fn keeps_open() -> bool {
-    super::rename::open()
+    super::rename::open() || super::chat::picking()
 }
 
 /// What the host does with a fresh snapshot: rebuild, announce new requests, and auto-show.

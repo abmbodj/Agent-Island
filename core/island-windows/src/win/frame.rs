@@ -13,6 +13,7 @@ pub enum Act {
     Route(Route),
     Back,
     Search,
+    NewChat,
     Page(isize),
     Open(EntryId),
     Subagents(Key),
