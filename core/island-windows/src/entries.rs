@@ -121,8 +121,9 @@ impl List {
     }
 }
 
-/// Fixed-height lines split into pages that fit the panel, so the list never scrolls. Pages after the
-/// first reserve room for the page control; a line that keeps with the next never ends a page.
+/// Fixed-height lines split into pages that fit the panel, so the list never scrolls. Once the list needs
+/// more than one page, every page reserves room for the page control; a line that keeps with the next
+/// never ends a page.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Pager {
     pub pages: Vec<std::ops::Range<usize>>,
