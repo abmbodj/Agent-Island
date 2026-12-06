@@ -154,7 +154,7 @@ pub fn enter() {
     }
 }
 
-/// A right-click on a row: archive it or open its terminal.
+/// A right-click on a row: rename, archive or open its terminal.
 pub fn context(act: Act) {
     let Act::Open(id) = act else { return };
     let key = app::with(|a| a.list.entries.iter().chain(&a.list.archived).find(|e| e.id == id).and_then(|e| e.session.clone())).flatten();
@@ -162,12 +162,13 @@ pub fn context(act: Act) {
     let archived = app::with(|a| a.archived.contains(&key)).unwrap_or(false);
     let open = app::with(|a| a.open_groups.contains(&key)).unwrap_or(false);
     let has_subagents = app::with(|a| a.snapshot.session(&key).is_some_and(|s| !s.subagents.is_empty())).unwrap_or(false);
-    let mut items: Vec<super::tray::Item> = vec![(1, "Show terminal", false), (3, if archived { "Unarchive session" } else { "Archive session" }, false)];
+    let mut items: Vec<super::tray::Item> = vec![(1, "Show terminal", false), (2, "Rename session\u{2026}", false), (3, if archived { "Unarchive session" } else { "Archive session" }, false)];
     if has_subagents {
         items.push((4, if open { "Hide subagents" } else { "Show subagents" }, false));
     }
     match super::tray::menu(panel::hwnd(), &items) {
         1 => jump(&key),
+        2 => super::rename::ask(&key),
         3 => {
             app::with(|a| a.set_archived(&key, !archived));
             panel::relayout();
@@ -241,9 +242,9 @@ pub fn edited(field: Field, text: &str) {
 /// A link clicked in a transcript or plan; transcripts arrive with conversations.
 pub fn link(_target: &str) {}
 
-/// The panel stays open while a dialog it opened has focus; none yet.
+/// The panel stays open while a dialog it opened has focus.
 pub fn keeps_open() -> bool {
-    false
+    super::rename::open()
 }
 
 /// What the host does with a fresh snapshot: rebuild, announce new requests, and auto-show.
