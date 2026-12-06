@@ -36,9 +36,9 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 ### Attention
 
 - [x] **Approval cards (Allow, Deny, Allow for session, Answer in agent, 2 s undo, receipt, diff).** Status: done; the undo and receipt flow is unit-tested on every system, and the card is unverified on Windows.
-- [ ] **Question cards (single, multi, other text, secret, multi-question).** Numbered options (keys 1–9), multi-select with Submit, typed answers, and multi-question cards that send once every answer is in, all with undo. Status: partial. A secret question's typed answer isn't masked.
+- [x] **Question cards (single, multi, other text, secret, multi-question).** Numbered options (keys 1–9), multi-select with Submit, typed answers (masked for a secret question, and cleared once taken), and multi-question cards that send once every answer is in, all with undo. Status: done; the answer flow is unit-tested on every system, and the card is unverified on Windows.
 - [x] **Plan cards and plan reader.** The card offers Read plan, which opens the session's conversation with the latest plan under it, and Answer in the agent. Status: done; unverified on Windows.
-- [ ] **Releasing a held request when you're already looking at its terminal.** Status: planned. The core marks such requests `releasable`, but the Windows app doesn't yet check whether the session's terminal is in the foreground; the request stays on the card until answered.
+- [x] **Releasing a held request when you're already looking at its terminal.** macOS checks the frontmost terminal tab. Windows listens for foreground changes (`SetWinEventHook`, no polling) and releases a session's `releasable` requests when its terminal or editor window comes to the front; jumping to a session releases them too. Answer in the agent shows only on a releasable request. Status: done; unverified on Windows. Windows Terminal is matched by window, not tab.
 - [x] **Pause monitoring.** A checkable tray menu item; the tray dot becomes a grey ring while paused. Status: done.
 
 ### Conversations
@@ -46,7 +46,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 - [ ] **Transcript (markdown, code blocks with Copy, tool rows, shell folding, subagent cards, images, edit summary, paging).** Rendered as RTF in a read-only RichEdit: Markdown, code blocks, tool rows that open and close, folded shell runs, subagent cards and "Show earlier messages". Status: partial. Code blocks have no Copy button (select and Ctrl+C works), images show as a count, and the edit summary isn't drawn.
 - [ ] **Composer (agent, folder, mode, model and effort, fast, Ultracode, slash commands, images by paste or file, queue and steer, stop).** Status: partial. Agent, folder, send and Stop work; mode, model and effort, fast, Ultracode, slash commands, images, and queue and steer are not built.
 - [ ] **Live permission and question cards in a chat, Sign in, retry and lost-connection banners.** Status: partial. Allow and Deny for a chat's permission request, and options for its first question, are built; multi-question answers, Sign in, retry and lost-connection banners are not.
-- [ ] **Plans in chat (Implement, Revise with feedback, Reject).** Status: planned. The plan is drawn under the conversation, but its actions aren't built.
+- [x] **Plans in chat (Implement, Revise with feedback, Reject).** The latest plan is drawn under the conversation; while it waits for a decision, Implement, Revise with message (the message box holds the feedback) and Reject answer it. As on macOS, only Claude chats decide plans here. Status: done; unverified on Windows.
 - [x] **Chat history for a session (`chatHistory`).** Clicking a session row opens its history. Status: done; unverified on Windows.
 
 ### Navigation
@@ -57,7 +57,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 
 ### Footer, PR and setup
 
-- [ ] **Usage footer (Claude and Codex limits, credits, reset times, eye toggle, visible-only refresh).** Limits, reset times and credits from the snapshot, worded as on macOS. Status: partial. There is no eye toggle, and the live Codex usage read (`codexUsage`) isn't requested while the panel is open.
+- [ ] **Usage footer (Claude and Codex limits, credits, reset times, eye toggle, visible-only refresh).** Limits, reset times and credits from the snapshot, worded as on macOS. Codex usage is read live once a minute while the list is open, and never while it's closed. Status: partial. There is no eye toggle to hide the footer.
 - [ ] **Open PR (ready, base menu, undo, cancel, retry, open in browser).** Status: planned.
 - [x] **Setup and uninstall with diffs and backups.** First run opens the panel on Set Up, listing each change with its file and added lines; Set Up Agent Island… in the tray menu runs it again. Remove Integrations… lists the files and, once you confirm, takes out only Agent Island's entries. Every change is backed up by the core as on macOS. Status: done, with one gap: the "Restore backup" choice for a file edited after setup isn't offered (the surgical removal still runs). Unverified on Windows.
 

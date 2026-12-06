@@ -82,7 +82,10 @@ pub fn layout(app: &App, f: &mut Frame) {
         let h = f.px(28.0);
         let mut x = left;
         x += response(f, app, x, f.y, h, "deny", item, "Deny", Act::Deny(item.id), false) + f.px(8.0);
-        f.chip(x, f.y, h, &format!("Answer in {agent}"), Act::AnswerIn(key), false);
+        // Only a request held while you were away can go back to the agent's own prompt.
+        if item.releasable {
+            f.chip(x, f.y, h, &format!("Answer in {agent}"), Act::AnswerIn(key), false);
+        }
         // Allow sits at the right edge, Allow for session beside it.
         let allow_w = f.measure("Allow", Font::Strong) + f.px(20.0);
         let mut rx = right - allow_w;
@@ -173,7 +176,8 @@ fn question(app: &App, f: &mut Frame, item: &Attention, left: i32, right: i32) {
     }
     if q.allows_other || q.options.is_empty() {
         let submit_w = f.measure("Submit", Font::Strong) + f.px(20.0);
-        f.field(Field::Answer, RECT { left, top: f.y + f.px(2.0), right: right - submit_w - f.px(8.0), bottom: f.y + h - f.px(2.0) });
+        let field = if q.secret { Field::Secret } else { Field::Answer };
+        f.field(field, RECT { left, top: f.y + f.px(2.0), right: right - submit_w - f.px(8.0), bottom: f.y + h - f.px(2.0) });
         response(f, app, right - submit_w, f.y, h, "other", item, "Submit", Act::SubmitText(item.id), !q.multi_select);
         f.y += h + f.px(6.0);
     }

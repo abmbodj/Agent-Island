@@ -35,7 +35,17 @@ fn answer(f: impl FnOnce(&mut App, &crate::model::Attention, i64)) {
             f(a, &item, now_ms());
         }
     });
+    sync_answer();
     pace();
+}
+
+/// The answer fields show the responder's text: cleared once an answer is taken, so a secret never stays
+/// in a hidden field, and given back on undo.
+fn sync_answer() {
+    let text = app::with(|a| a.responder.free_text.clone()).unwrap_or_default();
+    for field in [Field::Answer, Field::Secret] {
+        super::fields::set_text(panel::field(field), &text);
+    }
 }
 
 pub fn act(act: Act) {
@@ -88,8 +98,8 @@ pub fn act(act: Act) {
                 let cards: Vec<crate::model::Attention> = a.snapshot.cards().into_iter().map(|(_, x)| x.clone()).collect();
                 let refs: Vec<&crate::model::Attention> = cards.iter().collect();
                 a.responder.undo(&refs);
-                super::fields::set_text(panel::field(Field::Answer), &a.responder.free_text);
             });
+            sync_answer();
             pace();
         }
         Act::Card(d) => {
@@ -117,10 +127,31 @@ pub fn act(act: Act) {
 pub fn jump(key: &Key) {
     let session = app::with(|a| a.snapshot.session(key).cloned()).flatten();
     if let Some(s) = session {
-        app::with(|a| a.acknowledge(key));
+        release(&s);
+        if s.state == crate::model::State::Finished {
+            app::with(|a| a.acknowledge(key));
+        } else {
+            super::send(&serde_json::json!({"type": "dismissNextStep", "agent": s.agent, "id": s.id}));
+        }
         if super::jump::to(&s) {
             panel::hide();
         }
+    }
+}
+
+/// Hand a session's held-while-away requests back to the agent's own prompt.
+fn release(s: &crate::model::Session) {
+    for a in s.pending.iter().filter(|a| a.held && a.releasable) {
+        super::send(&serde_json::json!({"type": "release", "id": a.id}));
+    }
+}
+
+/// Another window came to the front: release requests from sessions whose terminal it is, as macOS does
+/// when you switch to an app. Nothing is looked up unless a request could be released.
+pub fn foreground(hwnd: windows_sys::Win32::Foundation::HWND) {
+    let sessions: Vec<crate::model::Session> = app::with(|a| a.snapshot.sessions.iter().filter(|s| s.pending.iter().any(|x| x.held && x.releasable)).cloned().collect()).unwrap_or_default();
+    for s in sessions.iter().filter(|s| super::jump::looking_at(s, hwnd)) {
+        release(s);
     }
 }
 
@@ -153,7 +184,7 @@ pub fn enter() {
         if let Some(id) = app::with(|a| super::list::first_result(a)).flatten() {
             act(Act::Open(id));
         }
-    } else if focus == panel::field(Field::Answer) {
+    } else if focus == panel::field(Field::Answer) || focus == panel::field(Field::Secret) {
         answer(|a, item, now| a.responder.submit_text(item, now));
         panel::relayout();
     } else if focus == panel::field(Field::Composer) {
@@ -185,18 +216,37 @@ pub fn context(act: Act) {
     }
 }
 
+/// While the list is open, Codex usage is read live once a minute, as on macOS: each read runs a
+/// throwaway `codex app-server` for about a second, so it never runs with the panel closed.
+fn read_codex_usage() {
+    let due = app::with(|a| {
+        let now = now_ms();
+        let due = a.screen == Screen::List && now - a.codex_usage_at >= 60_000;
+        if due {
+            a.codex_usage_at = now;
+        }
+        due
+    })
+    .unwrap_or(false);
+    if due {
+        super::call(serde_json::json!({"op": "codexUsage"}), super::chat::tag::USAGE);
+    }
+}
+
 pub fn timer(id: usize) {
     match id {
         panel::TIMER_FAST => {
             let cmd = app::with(|a| a.responder.tick(now_ms())).flatten();
             if let Some(cmd) = cmd {
                 super::send(&cmd);
+                sync_answer();
             }
             pace();
             panel::relayout();
         }
         panel::TIMER_TICK => {
             super::poll_chats();
+            read_codex_usage();
             panel::relayout();
         }
         panel::TIMER_TRANSCRIPT => super::chat::poll(),
@@ -240,7 +290,7 @@ pub fn edited(field: Field, text: &str) {
             });
             panel::relayout();
         }
-        Field::Answer => {
+        Field::Answer | Field::Secret => {
             app::with(|a| a.responder.free_text = text.to_string());
         }
         Field::Composer => super::chat::edited(text),

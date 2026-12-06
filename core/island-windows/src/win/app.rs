@@ -47,6 +47,8 @@ pub struct App {
     pub seen: HashSet<u64>,
     /// Each session's state in the last snapshot; `None` before the first.
     pub states: Option<HashMap<Key, crate::model::State>>,
+    /// When Codex usage was last read live; 0 sends the next read at once.
+    pub codex_usage_at: i64,
 }
 
 thread_local! {

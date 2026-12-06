@@ -56,6 +56,7 @@ pub fn create(parent: HWND, field: Field) -> HWND {
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let (class, style) = match field {
         Field::Search | Field::Answer => ("EDIT", ES_AUTOHSCROLL as u32),
+        Field::Secret => ("EDIT", (ES_AUTOHSCROLL | ES_PASSWORD) as u32),
         // Enter sends (the message loop takes it first); Shift+Enter starts a new line.
         Field::Composer => ("EDIT", (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL),
         Field::Transcript => {
@@ -69,6 +70,7 @@ pub fn create(parent: HWND, field: Field) -> HWND {
     let name = match field {
         Field::Search => "Search chats and projects",
         Field::Answer => "Type another answer",
+        Field::Secret => "Type the secret answer",
         Field::Composer => "Message",
         Field::Transcript => "Conversation",
     };

@@ -47,21 +47,15 @@ fn window_of(pid: u32) -> Option<HWND> {
     (!s.found.is_null()).then_some(s.found)
 }
 
-/// Whether a window came forward.
-pub fn to(session: &Session) -> bool {
+/// The window the session's terminal or editor shows: the first ancestor of its processes that owns one.
+pub fn window(session: &Session) -> Option<HWND> {
     let tree = parents();
     let starts = session.terminal.pids.iter().copied().chain(session.pid).filter(|p| *p > 0).map(|p| p as u32);
     for start in starts {
         let mut pid = start;
         for _ in 0..16 {
             if let Some(hwnd) = window_of(pid) {
-                unsafe {
-                    if IsIconic(hwnd) != 0 {
-                        ShowWindow(hwnd, SW_RESTORE);
-                    }
-                    SetForegroundWindow(hwnd);
-                }
-                return true;
+                return Some(hwnd);
             }
             match tree.get(&pid) {
                 Some(&parent) if parent != 0 && parent != pid => pid = parent,
@@ -69,5 +63,22 @@ pub fn to(session: &Session) -> bool {
             }
         }
     }
-    false
+    None
+}
+
+/// Whether a window came forward.
+pub fn to(session: &Session) -> bool {
+    let Some(hwnd) = window(session) else { return false };
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+/// Whether the session's window is the one in front, so its own prompt can take a held request.
+pub fn looking_at(session: &Session, foreground: HWND) -> bool {
+    !foreground.is_null() && window(session) == Some(foreground)
 }

@@ -18,6 +18,8 @@ pub mod tag {
     pub const START: u32 = 3;
     pub const HISTORY: u32 = 4;
     pub const DONE: u32 = 5;
+    /// A live Codex usage read; the core folds the result into the next snapshot.
+    pub const USAGE: u32 = 6;
 }
 
 /// `Act::Custom` codes for this screen.
@@ -29,6 +31,9 @@ mod code {
     pub const DENY: u32 = 5;
     pub const AGENT: u32 = 6;
     pub const FOLDER: u32 = 7;
+    pub const IMPLEMENT: u32 = 8;
+    pub const REVISE: u32 = 9;
+    pub const REJECT: u32 = 10;
     pub const PICK: u32 = 100;
 }
 
@@ -331,6 +336,28 @@ pub fn custom(n: u32) {
                 with(|c| c.cwd = dir);
             }
         }
+        code::IMPLEMENT | code::REVISE | code::REJECT => {
+            let action = match n {
+                code::IMPLEMENT => "implement",
+                code::REVISE => "revise",
+                _ => "reject",
+            };
+            // Revise sends what's in the message box as the feedback.
+            let composer = panel::field(Field::Composer);
+            let feedback = if n == code::REVISE { super::fields::text(composer).trim().to_string() } else { String::new() };
+            if n == code::REVISE && feedback.is_empty() {
+                with(|c| c.error = Some("Write what to change in the message box, then choose Revise.".into()));
+                return;
+            }
+            let version = with(|c| ready_plan(&c.plans)).flatten();
+            if let (Some(id), Some(version)) = (id, version) {
+                if n == code::REVISE {
+                    super::fields::set_text(composer, "");
+                }
+                with(|c| c.error = None);
+                call(json!({"op": "chatPlan", "id": id, "version": version, "action": action, "feedback": feedback}), tag::DONE);
+            }
+        }
         p if p >= code::PICK => {
             let answer = with(|c| {
                 let q = c.question.as_ref()?;
@@ -349,9 +376,17 @@ pub fn custom(n: u32) {
     }
 }
 
+/// The version of the chat's latest plan when it waits for a decision; earlier plans can't be decided.
+fn ready_plan(plans: &[Value]) -> Option<u64> {
+    let latest = plans.iter().rev().find(|p| p["status"] != "unavailable")?;
+    (latest["status"] == "ready").then(|| latest["version"].as_u64()).flatten()
+}
+
 pub fn layout(app: &App, f: &mut Frame) {
-    let snapshot = with(|c| (c.id, c.status.clone(), c.error.clone(), c.approval.clone(), c.question.clone(), c.agent.clone(), c.cwd.clone(), c.confirm_delete));
-    let Some((id, status, error, approval, question, agent, cwd, confirm_delete)) = snapshot else { return };
+    let snapshot = with(|c| (c.id, c.status.clone(), c.error.clone(), c.approval.clone(), c.question.clone(), c.agent.clone(), c.cwd.clone(), c.confirm_delete, ready_plan(&c.plans)));
+    let Some((id, status, error, approval, question, agent, cwd, confirm_delete, plan)) = snapshot else { return };
+    // Only Claude chats decide plans here; a plan from another agent continues in its own session.
+    let plan = plan.filter(|_| status != "running" && app.chats.iter().any(|c| Some(c.id) == id && c.agent == "claude"));
     let pad = f.px(12.0);
     let (left, right) = (pad, f.width - pad);
     let h = f.px(28.0);
@@ -385,6 +420,9 @@ pub fn layout(app: &App, f: &mut Frame) {
     if error.is_some() {
         below += f.px(22.0);
     }
+    if plan.is_some() {
+        below += h + f.px(30.0);
+    }
     if approval.is_some() {
         below += h + f.px(44.0);
     }
@@ -414,6 +452,15 @@ pub fn layout(app: &App, f: &mut Frame) {
             f.button(RECT { left, top: f.y, right, bottom: f.y + h }, look, Act::Custom(code::PICK + n as u32), format!("Option {}: {label}", n + 1));
             f.y += h + f.px(4.0);
         }
+    }
+    if let Some(version) = plan {
+        f.para(left, right, &format!("Plan v{version} is ready for review"), Font::Strong, color::AMBER, 1);
+        f.y += f.px(4.0);
+        let w = f.chip(left, f.y, h, "Reject", Act::Custom(code::REJECT), false);
+        let x = left + w + f.px(8.0);
+        let w = f.chip(x, f.y, h, "Revise with message", Act::Custom(code::REVISE), false);
+        f.chip(x + w + f.px(8.0), f.y, h, "Implement", Act::Custom(code::IMPLEMENT), true);
+        f.y += h + f.px(8.0);
     }
     if let Some(e) = &error {
         f.para(left, right, e, Font::Small, color::REMOVED, 1);

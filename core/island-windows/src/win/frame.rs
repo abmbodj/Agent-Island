@@ -59,10 +59,12 @@ pub struct Item {
 pub enum Field {
     Search,
     Answer,
+    /// The answer to a secret question: typed characters show as dots.
+    Secret,
     Composer,
     Transcript,
 }
-pub const FIELDS: [Field; 4] = [Field::Search, Field::Answer, Field::Composer, Field::Transcript];
+pub const FIELDS: [Field; 5] = [Field::Search, Field::Answer, Field::Secret, Field::Composer, Field::Transcript];
 
 /// A screen's layout: items, where its fields go, and its height in pixels.
 pub struct Frame<'a> {
