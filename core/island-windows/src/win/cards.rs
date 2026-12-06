@@ -173,7 +173,8 @@ fn question(app: &App, f: &mut Frame, item: &Attention, left: i32, right: i32) {
     }
     if q.allows_other || q.options.is_empty() {
         let submit_w = f.measure("Submit", Font::Strong) + f.px(20.0);
-        f.field(Field::Answer, RECT { left, top: f.y + f.px(2.0), right: right - submit_w - f.px(8.0), bottom: f.y + h - f.px(2.0) });
+        let field = if q.secret { Field::Secret } else { Field::Answer };
+        f.field(field, RECT { left, top: f.y + f.px(2.0), right: right - submit_w - f.px(8.0), bottom: f.y + h - f.px(2.0) });
         response(f, app, right - submit_w, f.y, h, "other", item, "Submit", Act::SubmitText(item.id), !q.multi_select);
         f.y += h + f.px(6.0);
     }

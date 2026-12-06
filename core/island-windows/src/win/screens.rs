@@ -35,7 +35,17 @@ fn answer(f: impl FnOnce(&mut App, &crate::model::Attention, i64)) {
             f(a, &item, now_ms());
         }
     });
+    sync_answer();
     pace();
+}
+
+/// The answer fields show the responder's text: cleared once an answer is taken, so a secret never stays
+/// in a hidden field, and given back on undo.
+fn sync_answer() {
+    let text = app::with(|a| a.responder.free_text.clone()).unwrap_or_default();
+    for field in [Field::Answer, Field::Secret] {
+        super::fields::set_text(panel::field(field), &text);
+    }
 }
 
 pub fn act(act: Act) {
@@ -88,8 +98,8 @@ pub fn act(act: Act) {
                 let cards: Vec<crate::model::Attention> = a.snapshot.cards().into_iter().map(|(_, x)| x.clone()).collect();
                 let refs: Vec<&crate::model::Attention> = cards.iter().collect();
                 a.responder.undo(&refs);
-                super::fields::set_text(panel::field(Field::Answer), &a.responder.free_text);
             });
+            sync_answer();
             pace();
         }
         Act::Card(d) => {
@@ -153,7 +163,7 @@ pub fn enter() {
         if let Some(id) = app::with(|a| super::list::first_result(a)).flatten() {
             act(Act::Open(id));
         }
-    } else if focus == panel::field(Field::Answer) {
+    } else if focus == panel::field(Field::Answer) || focus == panel::field(Field::Secret) {
         answer(|a, item, now| a.responder.submit_text(item, now));
         panel::relayout();
     } else if focus == panel::field(Field::Composer) {
@@ -191,6 +201,7 @@ pub fn timer(id: usize) {
             let cmd = app::with(|a| a.responder.tick(now_ms())).flatten();
             if let Some(cmd) = cmd {
                 super::send(&cmd);
+                sync_answer();
             }
             pace();
             panel::relayout();
@@ -240,7 +251,7 @@ pub fn edited(field: Field, text: &str) {
             });
             panel::relayout();
         }
-        Field::Answer => {
+        Field::Answer | Field::Secret => {
             app::with(|a| a.responder.free_text = text.to_string());
         }
         Field::Composer => super::chat::edited(text),
