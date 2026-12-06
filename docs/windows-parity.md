@@ -52,13 +52,13 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 ### Navigation
 
 - [ ] **Jump to terminal.** macOS has exact targets for iTerm, Terminal, Ghostty, tmux and VS Code. Windows walks from the agent's process (or the terminal PIDs the hook recorded) to the first ancestor with a visible top-level window and brings that window forward. Status: partial. Windows Terminal has no API to select a tab from another process, so the jump raises the window but can't pick the tab, and the VS Code and Cursor extension URI isn't used yet. Unverified on Windows.
-- [ ] **Handoff (open a chat in a terminal or desktop app).** Status: planned. The intended targets are Windows Terminal (`wt.exe`) with a console-window fallback, and Claude Desktop and Codex Desktop through their URI schemes.
+- [ ] **Handoff (open a chat in a terminal or desktop app).** macOS targets Terminal, iTerm, Ghostty, Claude Desktop and Codex Desktop. Windows offers Open in Terminal: the agent's own resume command opens in a new console window, which Windows 11 shows in the default terminal app (Windows Terminal). A handoff queued behind a running turn can be cancelled, and launches when the turn ends while the panel is open. Status: partial. Claude Desktop and Codex Desktop aren't offered, since their Windows link schemes are unverified, and a queued handoff waits while the panel is closed. Unverified on Windows.
 - [ ] **Editor extension.** Status: planned. It would be installed with `code --install-extension`.
 
 ### Footer, PR and setup
 
 - [ ] **Usage footer (Claude and Codex limits, credits, reset times, eye toggle, visible-only refresh).** Limits, reset times and credits from the snapshot, worded as on macOS. Codex usage is read live once a minute while the list is open, and never while it's closed. Status: partial. There is no eye toggle to hide the footer.
-- [ ] **Open PR (ready, base menu, undo, cancel, retry, open in browser).** Status: planned.
+- [ ] **Open PR (ready, base menu, undo, cancel, retry, open in browser).** When the panel opens, the core checks each finished or idle session's branch (`prReady`, on a worker thread). A ready branch gets **Open pull request into main** (its default base) in the row's right-click menu; while it's written the item cancels it, then it opens the PR in the browser and becomes **View pull request**. A failure says why and offers Retry. Status: partial. There is no base-branch menu and no undo window, since a menu choice is already deliberate. Unverified on Windows.
 - [x] **Setup and uninstall with diffs and backups.** First run opens the panel on Set Up, listing each change with its file and added lines; Set Up Agent Island… in the tray menu runs it again. Remove Integrations… lists the files and, once you confirm, takes out only Agent Island's entries. Every change is backed up by the core as on macOS. Status: done, with one gap: the "Restore backup" choice for a file edited after setup isn't offered (the surgical removal still runs). Unverified on Windows.
 
 ### System integration

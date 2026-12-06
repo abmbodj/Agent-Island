@@ -49,6 +49,8 @@ pub struct App {
     pub states: Option<HashMap<Key, crate::model::State>>,
     /// When Codex usage was last read live; 0 sends the next read at once.
     pub codex_usage_at: i64,
+    /// When queued handoffs were last offered for launch.
+    pub handoff_at: i64,
 }
 
 thread_local! {

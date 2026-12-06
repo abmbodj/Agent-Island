@@ -192,7 +192,7 @@ pub fn enter() {
     }
 }
 
-/// A right-click on a row: rename, archive or open its terminal.
+/// A right-click on a row: rename, archive, open its terminal, or open a pull request for its branch.
 pub fn context(act: Act) {
     let Act::Open(id) = act else { return };
     let key = app::with(|a| a.list.entries.iter().chain(&a.list.archived).find(|e| e.id == id).and_then(|e| e.session.clone())).flatten();
@@ -204,6 +204,11 @@ pub fn context(act: Act) {
     if has_subagents {
         items.push((4, if open { "Hide subagents" } else { "Show subagents" }, false));
     }
+    let pr = super::pr::menu_item(&key.id);
+    if let Some((id, label)) = &pr {
+        items.push((0, "", false));
+        items.push((*id, label.as_str(), false));
+    }
     match super::tray::menu(panel::hwnd(), &items) {
         1 => jump(&key),
         2 => super::rename::ask(&key),
@@ -212,6 +217,11 @@ pub fn context(act: Act) {
             panel::relayout();
         }
         4 => self::act(Act::Subagents(key)),
+        n @ (super::pr::OPEN | super::pr::CANCEL | super::pr::VIEW) => {
+            if let Some(s) = app::with(|a| a.snapshot.session(&key).cloned()).flatten() {
+                super::pr::act(n, &s);
+            }
+        }
         _ => {}
     }
 }
@@ -233,6 +243,24 @@ fn read_codex_usage() {
     }
 }
 
+/// A handoff queued behind a running turn launches once the turn ends; checked every few seconds while
+/// the panel is open, and only while one is queued.
+fn launch_queued_handoffs() {
+    let due = app::with(|a| {
+        let now = now_ms();
+        let queued = a.chats.iter().any(|c| c.handoff.as_ref().is_some_and(|h| h["status"] == "queued"));
+        let due = queued && now - a.handoff_at >= 3000;
+        if due {
+            a.handoff_at = now;
+        }
+        due
+    })
+    .unwrap_or(false);
+    if due {
+        super::handoff::process();
+    }
+}
+
 pub fn timer(id: usize) {
     match id {
         panel::TIMER_FAST => {
@@ -247,6 +275,7 @@ pub fn timer(id: usize) {
         panel::TIMER_TICK => {
             super::poll_chats();
             read_codex_usage();
+            launch_queued_handoffs();
             panel::relayout();
         }
         panel::TIMER_TRANSCRIPT => super::chat::poll(),

@@ -91,6 +91,7 @@ pub fn show(activate: bool) {
             SetTimer(h, TIMER_TICK, 1000, None);
         }
         super::poll_chats();
+        super::pr::refresh();
     }
     relayout();
     unsafe {

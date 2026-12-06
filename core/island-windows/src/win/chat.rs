@@ -34,6 +34,8 @@ mod code {
     pub const IMPLEMENT: u32 = 8;
     pub const REVISE: u32 = 9;
     pub const REJECT: u32 = 10;
+    pub const HANDOFF: u32 = 11;
+    pub const HANDOFF_CANCEL: u32 = 12;
     pub const PICK: u32 = 100;
 }
 
@@ -336,6 +338,23 @@ pub fn custom(n: u32) {
                 with(|c| c.cwd = dir);
             }
         }
+        code::HANDOFF => {
+            if let Some(id) = id {
+                let reply = super::call_now(&json!({"op": "chatHandoff", "id": id, "target": "terminal"}));
+                match reply["error"].as_str() {
+                    Some(e) => {
+                        with(|c| c.error = Some(e.to_string()));
+                    }
+                    None => super::handoff::process(),
+                }
+                super::poll_chats();
+            }
+        }
+        code::HANDOFF_CANCEL => {
+            if let Some(id) = id {
+                super::call(json!({"op": "chatHandoffCancel", "id": id}), tag::CHATS);
+            }
+        }
         code::IMPLEMENT | code::REVISE | code::REJECT => {
             let action = match n {
                 code::IMPLEMENT => "implement",
@@ -407,6 +426,23 @@ pub fn layout(app: &App, f: &mut Frame) {
         let x = right - f.measure(label, Font::Strong) - f.px(20.0);
         let w = f.chip(x, top, h, label, Act::Custom(code::DELETE), confirm_delete);
         title_right -= w + f.px(8.0);
+    }
+    let chat = app.chats.iter().find(|c| Some(c.id) == id);
+    let handoff = chat.and_then(|c| c.handoff.as_ref()).and_then(|h| h["status"].as_str()).map(str::to_string);
+    let error = error.or_else(|| chat.and_then(|c| c.handoff_error.clone()));
+    // A chat with a session of its own can continue in a terminal; a queued handoff can be cancelled.
+    match handoff.as_deref() {
+        Some("queued") => {
+            let x = title_right - f.measure("Cancel opening", Font::Strong) - f.px(20.0);
+            let w = f.chip(x, top, h, "Cancel opening", Act::Custom(code::HANDOFF_CANCEL), false);
+            title_right -= w + f.px(8.0);
+        }
+        None if !running && chat.is_some_and(|c| c.session_id.is_some()) && matches!(app.screen, Screen::Chat(Conversation::Saved(_))) => {
+            let x = title_right - f.measure("Open in Terminal", Font::Strong) - f.px(20.0);
+            let w = f.chip(x, top, h, "Open in Terminal", Act::Custom(code::HANDOFF), false);
+            title_right -= w + f.px(8.0);
+        }
+        _ => {}
     }
     f.text(RECT { left: left + h + f.px(8.0), top, right: title_right, bottom: top + h }, title, Font::Strong, color::INK, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     f.y = top + h + f.px(8.0);
