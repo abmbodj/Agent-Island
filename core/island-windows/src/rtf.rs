@@ -40,8 +40,7 @@ impl Entry {
     }
 }
 
-// Color table indexes (1-based, matching `HEADER`).
-const INK: u8 = 1;
+// Color table indexes (1-based, matching `HEADER`; ink, 1, is the document's default color).
 const SECONDARY: u8 = 2;
 const MUTED: u8 = 3;
 const AMBER: u8 = 4;
@@ -441,7 +440,6 @@ fn entry(out: &mut String, e: &Entry, view: &View) {
             let _ = write!(out, r"\pard\sa80 {}\par ", escape(&e.text));
         }
     }
-    let _ = INK;
 }
 
 /// "Edited 3 files +12 −4" from finished edit rows, with each file's counts.
