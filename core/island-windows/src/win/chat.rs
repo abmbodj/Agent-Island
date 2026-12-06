@@ -44,6 +44,8 @@ mod code {
     pub const MODEL: u32 = 14;
     pub const EFFORT: u32 = 15;
     pub const FAST: u32 = 16;
+    pub const RETRY: u32 = 17;
+    pub const SIGN_IN: u32 = 18;
     pub const PICK: u32 = 100;
 }
 
@@ -75,6 +77,11 @@ struct Convo {
     options: HashMap<String, AgentOptions>,
     /// When the menus were last asked for, while the core is still reading them.
     options_at: i64,
+    /// The core no longer knows this chat (it may have ended when the island restarted).
+    disconnected: bool,
+    /// The chat's error as the core last reported it; `error` also holds the panel's own messages, which
+    /// a poll replaces only when the core's error changes.
+    core_error: Option<String>,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -178,6 +185,12 @@ pub fn reply(t: u32, generation: u32, v: Value) {
     match t {
         tag::TRANSCRIPT => {
             if with(|c| c.waiting = false).is_some() && v.is_object() {
+                // A transcript always has `rev` (and `error`, null when fine); a bare error means the core
+                // no longer knows the chat.
+                let lost = v.get("rev").is_none() && v["error"].is_string();
+                if with(|c| std::mem::replace(&mut c.disconnected, lost)) != Some(lost) {
+                    panel::relayout();
+                }
                 take(&v);
             }
         }
@@ -235,11 +248,14 @@ fn take(v: &Value) {
         c.rev = v["rev"].as_u64().unwrap_or(c.rev);
         let status = v["status"].as_str().unwrap_or_default().to_string();
         let error = v["error"].as_str().map(str::to_string);
-        if status != c.status || error != c.error {
+        if status != c.status || error != c.core_error {
             changed = true;
         }
         c.status = status;
-        c.error = error;
+        if error != c.core_error {
+            c.error = error.clone();
+            c.core_error = error;
+        }
         if let Some(m) = v["metaRevision"].as_str().filter(|m| *m != c.meta) {
             c.meta = m.to_string();
             c.approval = v.get("approval").filter(|a| !a.is_null()).cloned();
@@ -363,6 +379,27 @@ pub fn custom(n: u32) {
         code::STOP => {
             if let Some(id) = id {
                 call(json!({"op": "chatStop", "id": id}), tag::DONE);
+            }
+        }
+        // Send the last message again, as it was; images aren't kept, as on macOS.
+        code::RETRY => {
+            let agent = app::with(|a| conversation_agent(a)).flatten();
+            let req = with(|c| {
+                let text = c.entries.iter().rev().find(|e| e.kind == "user").map(|e| e.text.clone()).filter(|t| !t.is_empty())?;
+                Some(json!({"op": "chatSend", "id": c.id?, "text": text, "settings": c.turn.settings(&options_of(c, agent.as_deref()))}))
+            })
+            .flatten();
+            match req {
+                Some(req) => call(req, tag::DONE),
+                None => {
+                    with(|c| c.error = Some("Attach the image again and send it as a new message.".into()));
+                }
+            }
+        }
+        // Sign the CLI back in through the browser; the core then resends the turn that failed.
+        code::SIGN_IN => {
+            if let Some(id) = id {
+                call(json!({"op": "chatLogin", "id": id}), tag::DONE);
             }
         }
         code::DELETE => {
@@ -491,6 +528,7 @@ fn conversation_agent(a: &App) -> Option<String> {
 pub fn layout(app: &App, f: &mut Frame) {
     let snapshot = with(|c| (c.id, c.status.clone(), c.error.clone(), c.approval.clone(), c.question.clone(), c.agent.clone(), c.cwd.clone(), c.confirm_delete, ready_plan(&c.plans)));
     let Some((id, status, error, approval, question, agent, cwd, confirm_delete, plan)) = snapshot else { return };
+    let (disconnected, signed_out) = with(|c| (c.disconnected, c.entries.last().is_some_and(|e| e.status == "signedOut"))).unwrap_or_default();
     // Only Claude chats decide plans here; a plan from another agent continues in its own session.
     let plan = plan.filter(|_| status != "running" && app.chats.iter().any(|c| Some(c.id) == id && c.agent == "claude"));
     let pad = f.px(12.0);
@@ -543,6 +581,20 @@ pub fn layout(app: &App, f: &mut Frame) {
     if error.is_some() {
         below += f.px(22.0);
     }
+    let handoff_open = handoff.is_some();
+    // A banner over the composer says why the chat can't go on, with the one thing that helps.
+    let banner = if disconnected {
+        Some(("Lost connection to this session", "It may have ended when Agent Island restarted. Your earlier messages stay above.", "Back to sessions", Act::Back))
+    } else if status == "failed" && !handoff_open {
+        Some(("This session stopped unexpectedly", "Your last message may not have been received.", "Try again", Act::Custom(code::RETRY)))
+    } else if signed_out && !running {
+        Some(("Signed out", "Sign in through the browser, and the turn that failed is sent again.", "Sign in", Act::Custom(code::SIGN_IN)))
+    } else {
+        None
+    };
+    if banner.is_some() {
+        below += f.px(44.0) + h + f.px(8.0);
+    }
     if plan.is_some() {
         below += h + f.px(30.0);
     }
@@ -583,6 +635,13 @@ pub fn layout(app: &App, f: &mut Frame) {
         let x = left + w + f.px(8.0);
         let w = f.chip(x, f.y, h, "Revise with message", Act::Custom(code::REVISE), false);
         f.chip(x + w + f.px(8.0), f.y, h, "Implement", Act::Custom(code::IMPLEMENT), true);
+        f.y += h + f.px(8.0);
+    }
+    if let Some((title, detail, label, act)) = banner {
+        f.para(left, right, title, Font::Strong, color::AMBER, 1);
+        f.para(left, right, detail, Font::Small, color::SECONDARY, 1);
+        f.y += f.px(4.0);
+        f.chip(left, f.y, h, label, act, false);
         f.y += h + f.px(8.0);
     }
     if let Some(e) = &error {
