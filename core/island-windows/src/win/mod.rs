@@ -2,6 +2,10 @@
 //! tray icon. Snapshots arrive on core threads and are posted to the UI thread. The panel comes next.
 // Window handles are raw pointers that Win32 validates itself; these wrappers never dereference them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
+pub mod app;
+pub mod fields;
+pub mod footer;
+pub mod frame;
 pub mod settings;
 pub mod tray;
 pub mod util;
