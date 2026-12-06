@@ -8,6 +8,7 @@ pub mod chat;
 pub mod fields;
 pub mod folder;
 pub mod footer;
+pub mod handoff;
 pub mod frame;
 pub mod jump;
 pub mod list;
@@ -74,6 +75,11 @@ pub fn call(req: Value, tag: u32) {
 /// A core call that blocks; only for setup's plan and apply, which the user waits on anyway.
 pub fn call_now(req: &Value) -> Value {
     core().map_or(Value::Null, |c| c.call(req))
+}
+
+/// A core call whose reply nobody needs, made from a worker thread.
+pub fn send_call(req: &Value) {
+    let _ = call_now(req);
 }
 
 fn post<T>(msg: u32, wparam: usize, payload: Box<T>) {

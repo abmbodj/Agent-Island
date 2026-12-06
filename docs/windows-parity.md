@@ -52,7 +52,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 ### Navigation
 
 - [ ] **Jump to terminal.** macOS has exact targets for iTerm, Terminal, Ghostty, tmux and VS Code. Windows walks from the agent's process (or the terminal PIDs the hook recorded) to the first ancestor with a visible top-level window and brings that window forward. Status: partial. Windows Terminal has no API to select a tab from another process, so the jump raises the window but can't pick the tab, and the VS Code and Cursor extension URI isn't used yet. Unverified on Windows.
-- [ ] **Handoff (open a chat in a terminal or desktop app).** Status: planned. The intended targets are Windows Terminal (`wt.exe`) with a console-window fallback, and Claude Desktop and Codex Desktop through their URI schemes.
+- [ ] **Handoff (open a chat in a terminal or desktop app).** macOS targets Terminal, iTerm, Ghostty, Claude Desktop and Codex Desktop. Windows offers Open in Terminal: the agent's own resume command opens in a new console window, which Windows 11 shows in the default terminal app (Windows Terminal). A handoff queued behind a running turn can be cancelled, and launches when the turn ends while the panel is open. Status: partial. Claude Desktop and Codex Desktop aren't offered, since their Windows link schemes are unverified, and a queued handoff waits while the panel is closed. Unverified on Windows.
 - [ ] **Editor extension.** Status: planned. It would be installed with `code --install-extension`.
 
 ### Footer, PR and setup
