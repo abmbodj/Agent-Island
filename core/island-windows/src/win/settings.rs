@@ -72,9 +72,9 @@ fn run_command() -> Option<String> {
     Some(format!("\"{}\"", exe.display()))
 }
 
-/// Whether the Run value starts this copy of the app.
+/// Whether the Run value starts this copy of the app (paths compared as Windows does, ignoring case).
 pub fn launches_at_login() -> bool {
-    read(RUN, RUN_VALUE).is_some_and(|v| Some(v) == run_command())
+    read(RUN, RUN_VALUE).zip(run_command()).is_some_and(|(v, cmd)| v.eq_ignore_ascii_case(&cmd))
 }
 
 pub fn set_launch_at_login(on: bool) -> bool {
