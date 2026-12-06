@@ -83,7 +83,7 @@ thread_local! {
 }
 
 fn refresh_tray(hwnd: HWND, re_add: bool) {
-    let (icon, tip, changed) = STATE.with_borrow_mut(|h| {
+    let (icon, tip) = STATE.with_borrow_mut(|h| {
         let l = light(&h.snapshot);
         let changed = h.light != Some(l) || h.icon.is_null() || re_add;
         if changed {
@@ -93,11 +93,12 @@ fn refresh_tray(hwnd: HWND, re_add: bool) {
             h.icon = tray::icon(l);
             h.light = Some(l);
         }
-        (h.icon, summary(&h.snapshot), changed)
+        (h.icon, summary(&h.snapshot))
     });
+    // The tooltip follows every snapshot; the icon is redrawn only when the light changes.
     if re_add {
         tray::add(hwnd, icon, &tip);
-    } else if changed || !tip.is_empty() {
+    } else {
         tray::update(hwnd, icon, &tip);
     }
 }

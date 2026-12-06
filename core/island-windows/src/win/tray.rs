@@ -149,6 +149,8 @@ pub fn menu(hwnd: HWND, items: &[Item]) -> u32 {
         SetForegroundWindow(hwnd);
         let chosen = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON) as u32, pt.x, pt.y, hwnd, std::ptr::null());
         DestroyMenu(m);
+        // Lets the next click on the icon open the menu again (KB135788).
+        PostMessageW(hwnd, WM_NULL, 0, 0);
         chosen as u32
     }
 }
