@@ -152,6 +152,8 @@ impl Responder {
         let mut done = self.answered.get(&a.id).cloned().unwrap_or_default();
         done.insert(q.question.clone(), value);
         self.free_text.clear();
+        // Picks belong to the question just answered; the next one starts with none.
+        self.picks.remove(&a.id);
         if a.questions.iter().all(|q| done.contains_key(&q.question)) {
             // The last answer stays out of `answered` until the window closes, so Undo brings back a card
             // you can answer again.
@@ -235,6 +237,16 @@ mod tests {
         assert!(r.picked(&a, "A") && r.picked(&a, "B"));
         r.submit_picks(&a, 0);
         assert_eq!(r.tick(2000).unwrap()["answers"]["one?"], "A, B");
+    }
+
+    #[test]
+    fn the_next_question_starts_with_no_picks() {
+        let mut r = Responder::default();
+        let a = questions(true);
+        r.pick(&a, 0, 0);
+        r.submit_picks(&a, 0);
+        assert_eq!(r.question(&a).unwrap().question, "two?");
+        assert!(!r.picked(&a, "A"));
     }
 
     #[test]
