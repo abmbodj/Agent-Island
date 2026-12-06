@@ -125,9 +125,11 @@ fn header(app: &App, f: &mut Frame) {
         f.text(RECT { left: x, top, right: x + tw + 2, bottom: top + h }, title, Font::Title, color::INK, DT_VCENTER | DT_SINGLELINE);
         if app.route == Route::Activity {
             let summary = lines::activity_summary(&app.list);
-            f.text(RECT { left: x + tw + f.px(8.0), top, right: right_end - icon, bottom: top + h }, summary, Font::Body, color::SECONDARY, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            f.text(RECT { left: x + tw + f.px(8.0), top, right: right_end - 2 * icon, bottom: top + h }, summary, Font::Body, color::SECONDARY, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            f.button(at(right_end - icon, icon), Look::Icon('\u{E710}'), Act::NewChat, "New chat");
         }
-        f.button(at(right_end - icon, icon), Look::Icon('\u{E721}'), Act::Search, "Search chats (Ctrl+F)");
+        let search_x = right_end - icon * if app.route == Route::Activity { 2 } else { 1 } - f.px(2.0);
+        f.button(at(search_x, icon), Look::Icon('\u{E721}'), Act::Search, "Search chats (Ctrl+F)");
     }
     f.y += h;
 }

@@ -4,7 +4,9 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod app;
 pub mod cards;
+pub mod chat;
 pub mod fields;
+pub mod folder;
 pub mod footer;
 pub mod frame;
 pub mod jump;
@@ -26,6 +28,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use util::wide;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -33,10 +36,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const HOST_CLASS: &str = "AgentIslandHost";
 
-/// Reply tags for core calls made from the panel.
-pub mod tag {
-    pub const CHATS: u32 = 1;
-}
 /// Ctrl+Alt+I, the Windows form of the Mac's Option-Command-I.
 const HOTKEY: i32 = 1;
 pub const WM_SNAPSHOT: u32 = WM_APP + 2;
@@ -167,7 +166,7 @@ fn summon() {
 /// Ask for the chat list when it may have changed; the reply comes back tagged.
 pub fn poll_chats() {
     if let Some(req) = app::with(|a| a.chat_list_request()) {
-        call(req, tag::CHATS);
+        call(req, chat::tag::CHATS);
     }
 }
 
@@ -177,8 +176,14 @@ fn reply(tag: u32, v: Value) {
         Some(ok) => ok.clone(),
         None => v,
     };
-    if tag == tag::CHATS && app::with(|a| a.take_chats(&v)).unwrap_or(false) && panel::visible() {
-        panel::relayout();
+    // The low byte is the kind of call; the rest is the chat screen's generation when it was made.
+    match tag & 0xFF {
+        chat::tag::CHATS => {
+            if app::with(|a| a.take_chats(&v)).unwrap_or(false) && panel::visible() {
+                panel::relayout();
+            }
+        }
+        t => chat::reply(t, tag >> 8, v),
     }
 }
 
@@ -256,7 +261,8 @@ pub fn run() {
         }
         return;
     }
-
+    // The shell's folder picker needs a single-threaded COM apartment on this thread.
+    unsafe { OleInitialize(std::ptr::null_mut()) };
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let class = wide(HOST_CLASS);
     let wc = WNDCLASSEXW {
@@ -306,6 +312,7 @@ pub fn run() {
     if let Some(core) = CORE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         core.shutdown();
     }
+    unsafe { OleUninitialize() };
 }
 
 /// Enter and Esc for the whole panel, before the fields see them: Enter presses the focused button or
