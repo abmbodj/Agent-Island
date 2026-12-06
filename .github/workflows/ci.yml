@@ -54,3 +54,15 @@ jobs:
         run: cargo test --workspace
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings -A clippy::style -A clippy::complexity
+      # Unsigned on purpose: signing and releases are left to the maintainer.
+      - name: Build the app (release, unsigned)
+        run: cargo build --release -p island-windows -p island-hook
+      - name: Upload the unsigned app
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-island-windows-unsigned
+          path: |
+            core/target/release/agent-island.exe
+            core/target/release/island-hook.exe
+          if-no-files-found: error
+          retention-days: 14
