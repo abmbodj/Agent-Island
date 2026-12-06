@@ -3,3 +3,4 @@
 pub mod entries;
 pub mod lines;
 pub mod model;
+pub mod rtf;
