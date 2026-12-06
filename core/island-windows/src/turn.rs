@@ -13,6 +13,9 @@ pub struct ModelOption {
     pub auto: bool,
     #[serde(default)]
     pub fast: bool,
+    /// Claude: Ultracode can take effect with this model (the CLI's `ultracodeAvailable`).
+    #[serde(default)]
+    pub ultracode: bool,
 }
 
 /// One agent's menus from `chatOptions`; `loading` while the core is still asking the CLI.
@@ -31,6 +34,7 @@ pub struct Turn {
     pub effort: String,
     pub mode: String,
     pub fast: bool,
+    pub ultracode: bool,
 }
 
 const ORDER: [&str; 7] = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -70,6 +74,11 @@ impl Turn {
     /// Whether the chosen model offers fast mode (Claude only).
     pub fn fast_offered(&self, o: &AgentOptions) -> bool {
         self.chosen(o).is_some_and(|m| m.fast)
+    }
+
+    /// Whether the chosen model can run Ultracode (Claude only).
+    pub fn ultracode_offered(&self, o: &AgentOptions) -> bool {
+        self.chosen(o).is_some_and(|m| m.ultracode)
     }
 
     /// Default, then each listed model, then back to Default; the other choices are fitted after.
@@ -114,6 +123,9 @@ impl Turn {
         if self.fast && !m.is_some_and(|m| m.fast) {
             self.fast = false;
         }
+        if self.ultracode && !m.is_some_and(|m| m.ultracode) {
+            self.ultracode = false;
+        }
     }
 
     /// The `settings` for `chatStart` and `chatSend`; null when everything is the default.
@@ -123,7 +135,7 @@ impl Turn {
         }
         let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
         json!({"model": some(&self.model), "effort": some(&self.effort), "mode": some(&self.mode), "fast": self.fast,
-            "name": self.chosen(o).map(|m| m.name.clone())})
+            "ultracode": self.ultracode, "name": self.chosen(o).map(|m| m.name.clone())})
     }
 }
 
@@ -138,6 +150,7 @@ mod tests {
             efforts: efforts.iter().map(|e| e.to_string()).collect(),
             auto,
             fast,
+            ultracode: fast,
         };
         AgentOptions { models: vec![m("opus", "Opus 5.5", &["low", "medium", "high", "xhigh", "max"], true, true), m("old", "Opus 4.6", &["low", "medium", "high", "max"], false, false)], loading: false }
     }
@@ -157,9 +170,9 @@ mod tests {
     #[test]
     fn snaps_effort_down_and_drops_auto_and_fast() {
         let o = options();
-        let mut t = Turn { model: "old".into(), effort: "xhigh".into(), mode: "auto".into(), fast: true };
+        let mut t = Turn { model: "old".into(), effort: "xhigh".into(), mode: "auto".into(), fast: true, ultracode: true };
         t.fit(&o);
-        assert_eq!(t, Turn { model: "old".into(), effort: "high".into(), mode: String::new(), fast: false });
+        assert_eq!(t, Turn { model: "old".into(), effort: "high".into(), ..Default::default() });
     }
 
     #[test]
@@ -186,7 +199,7 @@ mod tests {
         let o = options();
         assert_eq!(Turn::default().settings(&o), Value::Null);
         let t = Turn { mode: "plan".into(), ..Default::default() };
-        assert_eq!(t.settings(&o), json!({"model": null, "effort": null, "mode": "plan", "fast": false, "name": null}));
+        assert_eq!(t.settings(&o), json!({"model": null, "effort": null, "mode": "plan", "fast": false, "ultracode": false, "name": null}));
         let t = Turn { model: "opus".into(), effort: "high".into(), fast: true, ..Default::default() };
         assert_eq!(t.settings(&o)["name"], "Opus 5.5");
     }

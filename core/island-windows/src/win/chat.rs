@@ -50,6 +50,12 @@ mod code {
     pub const SUBMIT: u32 = 19;
     pub const SKIP: u32 = 20;
     pub const COMMANDS: u32 = 21;
+    pub const ULTRACODE: u32 = 22;
+    pub const IMAGE: u32 = 23;
+    pub const IMAGES_CLEAR: u32 = 24;
+    /// Queued message `n`: send it now (`STEER + n`) or take it out (`UNQUEUE + n`).
+    pub const STEER: u32 = 40;
+    pub const UNQUEUE: u32 = 50;
     /// Option `o` of question `q` is `PICK + q * 16 + o`.
     pub const PICK: u32 = 100;
 }
@@ -87,8 +93,16 @@ struct Convo {
     /// The chat's error as the core last reported it; `error` also holds the panel's own messages, which
     /// a poll replaces only when the core's error changes.
     core_error: Option<String>,
+    /// The core's last error from steering a queued message, tracked the same way.
+    core_steer: Option<String>,
     /// Options picked on the open question card, kept until it's submitted or replaced.
     picks: Picks,
+    /// Images for the next message (Claude only), as the core takes them.
+    images: Vec<Value>,
+    /// Messages sent while a turn runs, waiting for it to finish; one can be sent into the turn now.
+    queued: Vec<Value>,
+    queue_paused: bool,
+    can_steer: bool,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -139,7 +153,11 @@ pub fn opened() {
     super::fields::set_rtf(panel::field(Field::Transcript), &rtf::transcript(&[], &View::default()), true);
     super::fields::set_text(panel::field(Field::Composer), "");
     panel::relayout();
-    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(panel::field(Field::Composer)) };
+    // A chat continued in a terminal has no composer to type into.
+    let composer = panel::field(Field::Composer);
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(composer) } != 0 {
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(composer) };
+    }
 }
 
 /// The `chatHistory` request that opens a session's transcript.
@@ -272,6 +290,19 @@ fn take(v: &Value) {
             }
             c.question = question;
             c.plans = v["plans"].as_array().cloned().unwrap_or_default();
+            c.queued = v["queuedMessages"].as_array().cloned().unwrap_or_default();
+            c.queue_paused = v["queuePaused"] == true;
+            c.can_steer = v["canSteer"] == true;
+            // A new steer error shows; once the core clears it, it goes too, unless something replaced it.
+            let steer = v["steerError"].as_str().filter(|e| !e.is_empty()).map(str::to_string);
+            if steer != c.core_steer {
+                if steer.is_some() {
+                    c.error = steer.clone();
+                } else if c.error == c.core_steer {
+                    c.error = None;
+                }
+                c.core_steer = steer;
+            }
             changed = true;
         }
         if changed && c.view.earlier == 0 && c.entries.len() > 400 {
@@ -349,17 +380,17 @@ fn options_of(c: &Convo, agent: Option<&str>) -> AgentOptions {
 /// Send the composer: start a chat, or add a turn to the open one.
 pub fn send() {
     let text = super::fields::text(panel::field(Field::Composer)).trim().to_string();
-    if text.is_empty() {
+    if text.is_empty() && with(|c| c.images.is_empty()).unwrap_or(true) {
         return;
     }
     // Only the new-chat screen starts a chat; a history waiting for its id sends nothing yet.
     let composing = app::with(|a| a.screen == Screen::Compose).unwrap_or(false);
     let agent = app::with(|a| conversation_agent(a)).flatten();
     let req = with(|c| match c.id {
-        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text, "settings": c.turn.settings(&options_of(c, agent.as_deref()))}), tag::DONE)),
+        Some(id) => Some((json!({"op": "chatSubmit", "id": id, "text": text, "images": std::mem::take(&mut c.images), "settings": c.turn.settings(&options_of(c, agent.as_deref()))}), tag::DONE)),
         None if composing && !c.starting => {
             c.starting = true;
-            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "settings": c.turn.settings(&options_of(c, None))}), tag::START))
+            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "images": std::mem::take(&mut c.images), "settings": c.turn.settings(&options_of(c, None))}), tag::START))
         }
         None => None,
     })
@@ -367,6 +398,7 @@ pub fn send() {
     if let Some((req, t)) = req {
         super::fields::set_text(panel::field(Field::Composer), "");
         with(|c| c.error = None);
+        with(|c| c.core_error = None);
         call(req, t);
     }
 }
@@ -401,7 +433,10 @@ pub fn custom(n: u32) {
             })
             .flatten();
             match req {
-                Some(req) => call(req, tag::DONE),
+                Some(req) => {
+                    with(|c| (c.error, c.core_error) = (None, None));
+                    call(req, tag::DONE)
+                }
                 None => {
                     with(|c| c.error = Some("Attach the image again and send it as a new message.".into()));
                 }
@@ -429,7 +464,7 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatPermission", "id": id, "requestId": request, "allow": n == code::ALLOW}), tag::DONE);
             }
         }
-        code::MODE | code::MODEL | code::EFFORT | code::FAST => {
+        code::MODE | code::MODEL | code::EFFORT | code::FAST | code::ULTRACODE => {
             let agent = app::with(|a| conversation_agent(a)).flatten();
             with(|c| {
                 let o = options_of(c, agent.as_deref());
@@ -443,7 +478,8 @@ pub fn custom(n: u32) {
                     }
                     code::MODEL => t.next_model(&o),
                     code::EFFORT => t.next_effort(&o),
-                    _ => t.fast = !t.fast && t.fast_offered(&o),
+                    code::FAST => t.fast = !t.fast && t.fast_offered(&o),
+                    _ => t.ultracode = !t.ultracode && t.ultracode_offered(&o),
                 }
             });
         }
@@ -452,6 +488,7 @@ pub fn custom(n: u32) {
                 c.agent = if c.agent == "claude" { "codex".into() } else { "claude".into() };
                 // Models and modes differ per agent; start the new one on its defaults.
                 c.turn = Turn::default();
+                c.images.clear();
                 c.agent.clone()
             });
             if let Some(a) = agent {
@@ -502,7 +539,7 @@ pub fn custom(n: u32) {
                 if n == code::REVISE {
                     super::fields::set_text(composer, "");
                 }
-                with(|c| c.error = None);
+                with(|c| (c.error, c.core_error) = (None, None));
                 call(json!({"op": "chatPlan", "id": id, "version": version, "action": action, "feedback": feedback}), tag::DONE);
             }
         }
@@ -532,6 +569,25 @@ pub fn custom(n: u32) {
                     let end = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW(field);
                     windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(field, windows_sys::Win32::UI::Controls::EM_SETSEL, end as usize, end as isize);
                 }
+            }
+        }
+        code::IMAGE => {
+            // While the Open dialog has focus the panel stays open, as for the folder picker.
+            with(|c| c.picking = true);
+            let bytes = choose_image();
+            with(|c| c.picking = false);
+            if let Some(bytes) = bytes {
+                attach(&bytes);
+            }
+        }
+        code::IMAGES_CLEAR => {
+            with(|c| c.images.clear());
+        }
+        q if (code::STEER..code::UNQUEUE + 10).contains(&q) => {
+            let (op, n) = if q >= code::UNQUEUE { ("chatQueueRemove", q - code::UNQUEUE) } else { ("chatQueueSend", q - code::STEER) };
+            let message = with(|c| c.queued.get(n as usize).and_then(|m| m["id"].as_u64())).flatten();
+            if let (Some(id), Some(message)) = (id, message) {
+                call(json!({"op": op, "id": id, "messageId": message}), tag::DONE);
             }
         }
         code::SUBMIT | code::SKIP => {
@@ -643,7 +699,8 @@ pub fn layout(app: &App, f: &mut Frame) {
     let Some((id, status, error, approval, question, agent, cwd, confirm_delete, plan)) = snapshot else { return };
     let (disconnected, signed_out) = with(|c| (c.disconnected, c.entries.last().is_some_and(|e| e.status == "signedOut"))).unwrap_or_default();
     // Only Claude chats decide plans here; a plan from another agent continues in its own session.
-    let plan = plan.filter(|_| status != "running" && app.chats.iter().any(|c| Some(c.id) == id && c.agent == "claude"));
+    // A chat handed to a terminal decides its plans there.
+    let plan = plan.filter(|_| status != "running" && app.chats.iter().any(|c| Some(c.id) == id && c.agent == "claude" && c.handoff.is_none()));
     let pad = f.px(12.0);
     let (left, right) = (pad, f.width - pad);
     let h = f.px(28.0);
@@ -675,9 +732,12 @@ pub fn layout(app: &App, f: &mut Frame) {
             let w = f.chip(x, top, h, "Cancel opening", Act::Custom(code::HANDOFF_CANCEL), false);
             title_right -= w + f.px(8.0);
         }
-        None if !running && chat.is_some_and(|c| c.session_id.is_some()) && matches!(app.screen, Screen::Chat(Conversation::Saved(_))) => {
-            let x = title_right - f.measure("Open in Terminal", Font::Strong) - f.px(20.0);
-            let w = f.chip(x, top, h, "Open in Terminal", Act::Custom(code::HANDOFF), false);
+        // Offered while a turn runs too: the handoff then waits for the turn, as on macOS. Once a chat
+        // has opened in a terminal it can be continued there again.
+        state @ (Some("opened") | None) if chat.is_some_and(|c| c.session_id.is_some()) && matches!(app.screen, Screen::Chat(Conversation::Saved(_))) => {
+            let label = if state.is_some() { "Continue in Terminal" } else { "Open in Terminal" };
+            let x = title_right - f.measure(label, Font::Strong) - f.px(20.0);
+            let w = f.chip(x, top, h, label, Act::Custom(code::HANDOFF), false);
             title_right -= w + f.px(8.0);
         }
         _ => {}
@@ -686,7 +746,43 @@ pub fn layout(app: &App, f: &mut Frame) {
     f.y = top + h + f.px(8.0);
 
     // Everything below the transcript, measured first so the transcript takes the rest.
-    let mut below = h + f.px(20.0) + h + f.px(8.0);
+    // The next turn's choices sit above the message box; a click on one moves to its next value.
+    let turn_agent = conversation_agent(app).unwrap_or_else(|| agent.clone());
+    let (turn, o) = with(|c| (c.turn.clone(), options_of(c, Some(&turn_agent)))).unwrap_or_default();
+    let mode_name = modes(&turn_agent).iter().find(|(id, _)| *id == turn.mode).map_or("Default", |(_, n)| n).to_string();
+    let mut chips = vec![(mode_name, code::MODE, false), (turn.model_label(&o), code::MODEL, false)];
+    if !turn.efforts(&o).is_empty() {
+        chips.push((effort_label(&turn.effort), code::EFFORT, false));
+    }
+    if turn.fast_offered(&o) {
+        chips.push(("Fast".into(), code::FAST, turn.fast));
+    }
+    if turn.ultracode_offered(&o) {
+        chips.push(("Ultracode".into(), code::ULTRACODE, turn.ultracode));
+    }
+    if turn_agent == "claude" {
+        chips.push(("/".into(), code::COMMANDS, false));
+        let images = with(|c| c.images.len()).unwrap_or(0);
+        chips.push(match images {
+            0 => ("Image\u{2026}".into(), code::IMAGE, false),
+            1 => ("1 image \u{d7}".into(), code::IMAGES_CLEAR, true),
+            n => (format!("{n} images \u{d7}"), code::IMAGES_CLEAR, true),
+        });
+    }
+    // The chips wrap onto as many rows as the panel's width needs.
+    let chip_rows = {
+        let (mut x, mut rows) = (left, 1);
+        for (label, _, _) in &chips {
+            let w = f.measure(label, Font::Strong) + f.px(20.0);
+            if x > left && x + w > right {
+                x = left;
+                rows += 1;
+            }
+            x += w + f.px(8.0);
+        }
+        rows
+    };
+    let mut below = h + f.px(20.0) + (h + f.px(8.0)) * chip_rows;
     let composing = app.screen == Screen::Compose && id.is_none();
     if composing {
         below += h + f.px(8.0);
@@ -700,19 +796,24 @@ pub fn layout(app: &App, f: &mut Frame) {
         Some(("Lost connection to this session", "It may have ended when Agent Island restarted. Your earlier messages stay above.", "Back to sessions", Act::Back))
     } else if status == "failed" && !handoff_open {
         Some(("This session stopped unexpectedly", "Your last message may not have been received.", "Try again", Act::Custom(code::RETRY)))
-    } else if signed_out && !running {
+    } else if signed_out && !running && !handoff_open {
         Some(("Signed out", "Sign in through the browser, and the turn that failed is sent again.", "Sign in", Act::Custom(code::SIGN_IN)))
     } else {
         None
     };
     if banner.is_some() {
-        below += f.px(44.0) + h + f.px(8.0);
+        below += f.line(Font::Strong) + f.line(Font::Small) + f.px(4.0) + h + f.px(8.0);
+    }
+    let (queued, queue_paused, can_steer) = with(|c| (c.queued.clone(), c.queue_paused, c.can_steer)).unwrap_or_default();
+    let queued: Vec<Value> = queued.into_iter().take(3).collect();
+    if !queued.is_empty() {
+        below += f.px(22.0) + (h + f.px(4.0)) * queued.len() as i32 + f.px(4.0);
     }
     if plan.is_some() {
-        below += h + f.px(30.0);
+        below += f.line(Font::Strong) + f.px(4.0) + h + f.px(8.0);
     }
     if approval.is_some() {
-        below += h + f.px(44.0);
+        below += f.line(Font::Strong) + f.line(Font::Mono) + f.px(4.0) + h + f.px(8.0);
     }
     let picks = with(|c| c.picks.clone()).unwrap_or_default();
     let card = question.as_ref().map(|set| question_card(f, set, &picks, left, right, h, true)).unwrap_or(0);
@@ -760,28 +861,112 @@ pub fn layout(app: &App, f: &mut Frame) {
         f.chip(left + w + f.px(8.0), f.y, h, &folder, Act::Custom(code::FOLDER), false);
         f.y += h + f.px(8.0);
     }
-    // The next turn's choices sit above the message box; a click on one moves to its next value.
-    let turn_agent = conversation_agent(app).unwrap_or_else(|| agent.clone());
-    let (turn, o) = with(|c| (c.turn.clone(), options_of(c, Some(&turn_agent)))).unwrap_or_default();
-    let mode_name = modes(&turn_agent).iter().find(|(id, _)| *id == turn.mode).map_or("Default", |(_, n)| n).to_string();
-    let mut chips = vec![(mode_name, code::MODE, false), (turn.model_label(&o), code::MODEL, false)];
-    if !turn.efforts(&o).is_empty() {
-        chips.push((effort_label(&turn.effort), code::EFFORT, false));
+    // Messages sent during the turn wait here; Send now hands one to the running turn when it can take it.
+    if !queued.is_empty() {
+        let title = if running && !queue_paused { "Queued messages" } else { "Queued messages paused" };
+        f.para(left, right, title, Font::Small, color::MUTED, 1);
+        for (n, m) in queued.iter().enumerate() {
+            let sending = m["sending"] == true;
+            let remove_w = f.measure("\u{d7}", Font::Strong) + f.px(20.0);
+            let send_label = if sending { "Sending\u{2026}" } else { "Send now" };
+            let send_w = f.measure(send_label, Font::Strong) + f.px(20.0);
+            let x = right - remove_w;
+            f.chip(x, f.y, h, "\u{d7}", Act::Custom(code::UNQUEUE + n as u32), false);
+            if !sending && (!running || can_steer) {
+                f.chip(x - send_w - f.px(6.0), f.y, h, send_label, Act::Custom(code::STEER + n as u32), false);
+            } else {
+                f.text(RECT { left: x - send_w - f.px(6.0), top: f.y, right: x - f.px(6.0), bottom: f.y + h }, send_label, Font::Small, color::MUTED, DT_VCENTER | DT_SINGLELINE | DT_CENTER);
+            }
+            let images = m["imageCount"].as_u64().unwrap_or(0);
+            let preview = m["preview"].as_str().unwrap_or_default().replace('\n', " ");
+            let preview = if images > 0 { format!("{preview}  ({images} image{})", if images == 1 { "" } else { "s" }) } else { preview };
+            f.text(RECT { left, top: f.y, right: x - send_w - f.px(12.0), bottom: f.y + h }, preview, Font::Body, color::SECONDARY, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            f.y += h + f.px(4.0);
+        }
+        f.y += f.px(4.0);
     }
-    if turn.fast_offered(&o) {
-        chips.push(("Fast".into(), code::FAST, turn.fast));
+    // A chat continued in a terminal takes its messages there, as on macOS.
+    if handoff.as_deref() == Some("opened") {
+        f.para(left, right, "Continued in Terminal. Use Continue in Terminal to open it again.", Font::Small, color::SECONDARY, 2);
+        f.y = f.y.max(height);
+        return;
     }
-    if turn_agent == "claude" {
-        chips.push(("/".into(), code::COMMANDS, false));
-    }
-    let mut x = left;
+    let (mut x, gap) = (left, f.px(8.0));
     for (label, n, on) in chips {
-        x += f.chip(x, f.y, h, &label, Act::Custom(n), on) + f.px(8.0);
+        let w = f.measure(&label, Font::Strong) + f.px(20.0);
+        if x > left && x + w > right {
+            x = left;
+            f.y += h + gap;
+        }
+        x += f.chip(x, f.y, h, &label, Act::Custom(n), on) + gap;
     }
-    f.y += h + f.px(8.0);
+    f.y += h + gap;
     let send_w = f.measure("Send", Font::Strong) + f.px(20.0);
     f.field(Field::Composer, RECT { left, top: f.y, right: right - send_w - f.px(8.0), bottom: f.y + h + f.px(4.0) });
     f.chip(right - send_w, f.y + f.px(2.0), h, "Send", Act::Custom(code::SEND), true);
     f.y += h + f.px(16.0);
     f.y = f.y.max(height);
+}
+
+/// Add an image to the next message, or say why it can't be one.
+fn attach(bytes: &[u8]) {
+    match crate::image::attach(bytes) {
+        Ok(image) => with(|c| {
+            c.images.push(image);
+            c.error = None;
+        }),
+        Err(e) => with(|c| c.error = Some(e.into())),
+    };
+}
+
+/// The bytes of an image file chosen in the system's Open dialog.
+fn choose_image() -> Option<Vec<u8>> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW};
+    let filter: Vec<u16> = "Images\0*.png;*.jpg;*.jpeg;*.gif;*.webp\0\0".encode_utf16().collect();
+    let mut path = [0u16; 1024];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: panel::hwnd(),
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        ..unsafe { std::mem::zeroed() }
+    };
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    std::fs::read(super::util::from_wide(&path)).ok()
+}
+
+/// Ctrl+V in the composer with an image on the clipboard (as PNG, which screenshots and browsers put
+/// there) attaches it; text pastes as usual.
+pub fn paste_image() -> bool {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    let in_composer = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == panel::field(Field::Composer);
+    let claude = app::with(|a| conversation_agent(a)).flatten().or_else(|| with(|c| c.agent.clone())).is_some_and(|a| a == "claude");
+    if !in_composer || !claude {
+        return false;
+    }
+    let png = unsafe { RegisterClipboardFormatW(super::util::wide("PNG").as_ptr()) };
+    // Text next to the image (cells copied from a spreadsheet, say) pastes as text.
+    let text = unsafe { IsClipboardFormatAvailable(windows_sys::Win32::System::Ole::CF_UNICODETEXT as u32) } != 0;
+    if text || png == 0 || unsafe { IsClipboardFormatAvailable(png) } == 0 || unsafe { OpenClipboard(panel::hwnd()) } == 0 {
+        return false;
+    }
+    let bytes = unsafe {
+        let mem = GetClipboardData(png);
+        let p = if mem.is_null() { std::ptr::null_mut() } else { GlobalLock(mem) };
+        let bytes = (!p.is_null()).then(|| std::slice::from_raw_parts(p.cast::<u8>(), GlobalSize(mem)).to_vec());
+        if !p.is_null() {
+            GlobalUnlock(mem);
+        }
+        CloseClipboard();
+        bytes
+    };
+    let Some(bytes) = bytes else { return false };
+    attach(&bytes);
+    panel::relayout();
+    true
 }

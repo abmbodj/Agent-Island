@@ -116,6 +116,12 @@ impl Frame<'_> {
         w
     }
 
+    /// The height of one line of `font`, as `para` draws it.
+    pub fn line(&mut self, font: Font) -> i32 {
+        let f = self.font(font);
+        util::measure_wrapped(self.dc, "Ag", f, 10_000).max(1)
+    }
+
     /// A wrapped paragraph at the current y, capped at `max_lines`; advances y past it.
     pub fn para(&mut self, left: i32, right: i32, s: &str, font: Font, color: COLORREF, max_lines: usize) {
         if s.is_empty() {

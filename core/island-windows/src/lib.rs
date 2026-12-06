@@ -3,6 +3,7 @@
 pub mod ask;
 pub mod editor;
 pub mod entries;
+pub mod image;
 pub mod lines;
 pub mod model;
 pub mod respond;
