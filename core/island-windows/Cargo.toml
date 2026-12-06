@@ -1,0 +1,9 @@
+[package]
+name = "island-windows"
+version = "0.9.0"
+edition = "2024"
+description = "Agent Island's native Windows shell: tray icon, panel and conversations over the shared core."
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
