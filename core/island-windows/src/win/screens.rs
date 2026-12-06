@@ -249,12 +249,16 @@ fn read_codex_usage() {
     }
 }
 
-/// A handoff queued behind a running turn launches once the turn ends; checked every few seconds while
-/// the panel is open, and only while one is queued.
+pub fn handoff_queued() -> bool {
+    app::with(|a| a.chats.iter().any(|c| c.handoff.as_ref().is_some_and(|h| h["status"] == "queued"))).unwrap_or(false)
+}
+
+/// A handoff queued behind a running turn launches once the turn ends; checked every few seconds, open
+/// or closed, and only while one is queued.
 fn launch_queued_handoffs() {
+    let queued = handoff_queued();
     let due = app::with(|a| {
         let now = now_ms();
-        let queued = a.chats.iter().any(|c| c.handoff.as_ref().is_some_and(|h| h["status"] == "queued"));
         let due = queued && now - a.handoff_at >= 3000;
         if due {
             a.handoff_at = now;
@@ -277,6 +281,14 @@ pub fn timer(id: usize) {
             }
             pace();
             panel::relayout();
+        }
+        panel::TIMER_TICK if !panel::visible() => {
+            if handoff_queued() {
+                super::poll_chats();
+                launch_queued_handoffs();
+            } else {
+                unsafe { KillTimer(panel::hwnd(), panel::TIMER_TICK) };
+            }
         }
         panel::TIMER_TICK => {
             super::poll_chats();

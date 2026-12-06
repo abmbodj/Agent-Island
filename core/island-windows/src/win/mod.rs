@@ -237,6 +237,10 @@ fn reply(tag: u32, v: Value) {
             if app::with(|a| a.take_chats(&v)).unwrap_or(false) && panel::visible() {
                 panel::relayout();
             }
+            // A handoff queued just before the panel closed shows up here: keep ticking until it launches.
+            if !panel::visible() && !panel::hwnd().is_null() && screens::handoff_queued() {
+                unsafe { SetTimer(panel::hwnd(), panel::TIMER_TICK, 1000, None) };
+            }
         }
         t @ (pr::tag::READY | pr::tag::CREATED) => pr::reply(t, v),
         t => chat::reply(t, tag >> 8, v),

@@ -111,7 +111,11 @@ pub fn hide() {
     }
     unsafe {
         ShowWindow(h, SW_HIDE);
-        KillTimer(h, TIMER_TICK);
+        // A handoff queued behind a running turn still launches when the turn ends; the tick keeps
+        // checking for it while the panel is closed, and stops once none is queued.
+        if !super::screens::handoff_queued() {
+            KillTimer(h, TIMER_TICK);
+        }
     }
     super::chat::closed();
     app::with(|a| {
