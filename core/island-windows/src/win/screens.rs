@@ -209,10 +209,10 @@ pub fn context(act: Act) {
     if has_subagents {
         items.push((4, if open { "Hide subagents" } else { "Show subagents" }, false));
     }
-    let pr = super::pr::menu_item(&key.id);
-    if let Some((id, label)) = &pr {
+    let pr = super::pr::menu_items(&key.id);
+    if !pr.is_empty() {
         items.push((0, "", false));
-        items.push((*id, label.as_str(), false));
+        items.extend(pr.iter().map(|(id, label)| (*id, label.as_str(), false)));
     }
     match super::tray::menu(panel::hwnd(), &items) {
         1 => jump(&key),
@@ -222,7 +222,7 @@ pub fn context(act: Act) {
             panel::relayout();
         }
         4 => self::act(Act::Subagents(key)),
-        n @ (super::pr::OPEN | super::pr::CANCEL | super::pr::VIEW) => {
+        n if super::pr::owns(n) => {
             if let Some(s) = app::with(|a| a.snapshot.session(&key).cloned()).flatten() {
                 super::pr::act(n, &s);
             }
