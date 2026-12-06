@@ -38,7 +38,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 - [x] **Approval cards (Allow, Deny, Allow for session, Answer in agent, 2 s undo, receipt, diff).** Status: done; the undo and receipt flow is unit-tested on every system, and the card is unverified on Windows.
 - [x] **Question cards (single, multi, other text, secret, multi-question).** Numbered options (keys 1–9), multi-select with Submit, typed answers (masked for a secret question, and cleared once taken), and multi-question cards that send once every answer is in, all with undo. Status: done; the answer flow is unit-tested on every system, and the card is unverified on Windows.
 - [x] **Plan cards and plan reader.** The card offers Read plan, which opens the session's conversation with the latest plan under it, and Answer in the agent. Status: done; unverified on Windows.
-- [ ] **Releasing a held request when you're already looking at its terminal.** Status: planned. The core marks such requests `releasable`, but the Windows app doesn't yet check whether the session's terminal is in the foreground; the request stays on the card until answered.
+- [x] **Releasing a held request when you're already looking at its terminal.** macOS checks the frontmost terminal tab. Windows listens for foreground changes (`SetWinEventHook`, no polling) and releases a session's `releasable` requests when its terminal or editor window comes to the front; jumping to a session releases them too. Answer in the agent shows only on a releasable request. Status: done; unverified on Windows. Windows Terminal is matched by window, not tab.
 - [x] **Pause monitoring.** A checkable tray menu item; the tray dot becomes a grey ring while paused. Status: done.
 
 ### Conversations

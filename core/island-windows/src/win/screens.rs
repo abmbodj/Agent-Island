@@ -127,10 +127,31 @@ pub fn act(act: Act) {
 pub fn jump(key: &Key) {
     let session = app::with(|a| a.snapshot.session(key).cloned()).flatten();
     if let Some(s) = session {
-        app::with(|a| a.acknowledge(key));
+        release(&s);
+        if s.state == crate::model::State::Finished {
+            app::with(|a| a.acknowledge(key));
+        } else {
+            super::send(&serde_json::json!({"type": "dismissNextStep", "agent": s.agent, "id": s.id}));
+        }
         if super::jump::to(&s) {
             panel::hide();
         }
+    }
+}
+
+/// Hand a session's held-while-away requests back to the agent's own prompt.
+fn release(s: &crate::model::Session) {
+    for a in s.pending.iter().filter(|a| a.held && a.releasable) {
+        super::send(&serde_json::json!({"type": "release", "id": a.id}));
+    }
+}
+
+/// Another window came to the front: release requests from sessions whose terminal it is, as macOS does
+/// when you switch to an app. Nothing is looked up unless a request could be released.
+pub fn foreground(hwnd: windows_sys::Win32::Foundation::HWND) {
+    let sessions: Vec<crate::model::Session> = app::with(|a| a.snapshot.sessions.iter().filter(|s| s.pending.iter().any(|x| x.held && x.releasable)).cloned().collect()).unwrap_or_default();
+    for s in sessions.iter().filter(|s| super::jump::looking_at(s, hwnd)) {
+        release(s);
     }
 }
 

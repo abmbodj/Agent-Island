@@ -32,6 +32,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -328,6 +329,9 @@ pub fn run() {
     }
     HOST.store(hwnd as isize, Ordering::SeqCst);
     refresh_tray(hwnd, true);
+    // Foreground changes, to release requests whose terminal you switch to; delivered through this thread's
+    // message loop, with no polling.
+    let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
     // Taken by another app: the tray still opens the panel.
     unsafe { RegisterHotKey(hwnd, HOTKEY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I' as u32) };
     if let Err(e) = start_core() {
@@ -362,7 +366,12 @@ pub fn run() {
     if let Some(core) = CORE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         core.shutdown();
     }
+    unsafe { UnhookWinEvent(hook) };
     unsafe { OleUninitialize() };
+}
+
+unsafe extern "system" fn foreground(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, _object: i32, _child: i32, _thread: u32, _time: u32) {
+    screens::foreground(hwnd);
 }
 
 /// Enter and Esc for the whole panel, before the fields see them: Enter presses the focused button or

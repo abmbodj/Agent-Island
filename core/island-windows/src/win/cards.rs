@@ -82,7 +82,10 @@ pub fn layout(app: &App, f: &mut Frame) {
         let h = f.px(28.0);
         let mut x = left;
         x += response(f, app, x, f.y, h, "deny", item, "Deny", Act::Deny(item.id), false) + f.px(8.0);
-        f.chip(x, f.y, h, &format!("Answer in {agent}"), Act::AnswerIn(key), false);
+        // Only a request held while you were away can go back to the agent's own prompt.
+        if item.releasable {
+            f.chip(x, f.y, h, &format!("Answer in {agent}"), Act::AnswerIn(key), false);
+        }
         // Allow sits at the right edge, Allow for session beside it.
         let allow_w = f.measure("Allow", Font::Strong) + f.px(20.0);
         let mut rx = right - allow_w;
