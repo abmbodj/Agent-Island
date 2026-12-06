@@ -34,7 +34,7 @@ pub enum Act {
 /// How a control is drawn.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Look {
-    /// Text on an optional fill; `accent` tints the label.
+    /// A label in `color` on an optional fill, centered unless `left`.
     Plain { label: String, font: Font, color: COLORREF, fill: Option<COLORREF>, left: bool },
     /// A glyph from Segoe MDL2 Assets.
     Icon(char),
