@@ -1,13 +1,21 @@
 //! Bring a session's terminal or editor forward: walk up from the agent's process to the first ancestor
 //! that owns a visible top-level window (Windows Terminal, conhost, VS Code...) and activate it. Windows
-//! has no tab API for terminals, so this reaches the window, not the tab.
+//! has no tab API for terminals, so this reaches the window, not the tab; in VS Code and Cursor the
+//! companion extension reaches the integrated terminal.
+use super::util::from_wide;
+use crate::editor;
 use crate::model::Session;
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-fn parents() -> HashMap<u32, u32> {
+struct Process {
+    parent: u32,
+    exe: String,
+}
+
+fn processes() -> HashMap<u32, Process> {
     let mut map = HashMap::new();
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
@@ -17,7 +25,8 @@ fn parents() -> HashMap<u32, u32> {
     e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
     let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
     while ok {
-        map.insert(e.th32ProcessID, e.th32ParentProcessID);
+        let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+        map.insert(e.th32ProcessID, Process { parent: e.th32ParentProcessID, exe: from_wide(&e.szExeFile[..len]) });
         ok = unsafe { Process32NextW(snap, &mut e) } != 0;
     }
     unsafe { CloseHandle(snap) };
@@ -49,16 +58,19 @@ fn window_of(pid: u32) -> Option<HWND> {
 
 /// The window the session's terminal or editor shows: the first ancestor of its processes that owns one.
 pub fn window(session: &Session) -> Option<HWND> {
-    let tree = parents();
+    window_and_exe(session, &processes()).map(|(hwnd, _)| hwnd)
+}
+
+fn window_and_exe(session: &Session, tree: &HashMap<u32, Process>) -> Option<(HWND, String)> {
     let starts = session.terminal.pids.iter().copied().chain(session.pid).filter(|p| *p > 0).map(|p| p as u32);
     for start in starts {
         let mut pid = start;
         for _ in 0..16 {
             if let Some(hwnd) = window_of(pid) {
-                return Some(hwnd);
+                return Some((hwnd, tree.get(&pid).map(|p| p.exe.clone()).unwrap_or_default()));
             }
-            match tree.get(&pid) {
-                Some(&parent) if parent != 0 && parent != pid => pid = parent,
+            match tree.get(&pid).map(|p| p.parent) {
+                Some(parent) if parent != 0 && parent != pid => pid = parent,
                 _ => break,
             }
         }
@@ -66,16 +78,30 @@ pub fn window(session: &Session) -> Option<HWND> {
     None
 }
 
-/// Whether a window came forward.
+/// Whether a window came forward. In VS Code or Cursor with the companion extension, the extension is
+/// then asked to show the session's integrated terminal.
 pub fn to(session: &Session) -> bool {
-    let Some(hwnd) = window(session) else { return false };
+    let Some((hwnd, exe)) = window_and_exe(session, &processes()) else { return false };
     unsafe {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
         }
         SetForegroundWindow(hwnd);
     }
+    if let Some((scheme, folder)) = editor::editor(&exe)
+        && extension_in(folder)
+        && !session.terminal.pids.is_empty()
+    {
+        super::util::open(&editor::focus_uri(scheme, &session.terminal.pids));
+    }
     true
+}
+
+fn extension_in(folder: &str) -> bool {
+    let Some(home) = std::env::var_os("USERPROFILE") else { return false };
+    let Ok(dir) = std::fs::read_dir(std::path::Path::new(&home).join(folder)) else { return false };
+    let names: Vec<String> = dir.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    editor::installed(names.iter().map(String::as_str))
 }
 
 /// Whether the session's window is the one in front, so its own prompt can take a held request.

@@ -201,3 +201,10 @@ pub fn copy(owner: HWND, text: &str) -> bool {
         ok
     }
 }
+
+/// Open a URL with its registered handler (browser, editor).
+pub fn open(url: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+}

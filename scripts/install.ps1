@@ -1,10 +1,12 @@
 # Build Agent Island for Windows and install it for the current user, the Windows twin of install.sh.
 # Usage (PowerShell, from the repository):  .\scripts\install.ps1            build, install and start
 #                                           .\scripts\install.ps1 -Uninstall  stop and remove the app
+#                                           .\scripts\install.ps1 -EditorExtension  also install the VS Code /
+#                                               Cursor companion that lets a jump show the exact integrated terminal
 # Installs to %LOCALAPPDATA%\Programs\AgentIsland with a Start menu shortcut. Unsigned: SmartScreen may
 # ask the first time. Agent configs are changed only from the app's own Set Up, and put back by its
 # Uninstall, so run that before -Uninstall to restore them.
-param([switch]$Uninstall)
+param([switch]$Uninstall, [switch]$EditorExtension)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Dest = Join-Path $env:LOCALAPPDATA 'Programs\AgentIsland'
@@ -51,6 +53,39 @@ $Link.TargetPath = Join-Path $Dest 'agent-island.exe'
 $Link.WorkingDirectory = $Dest
 $Link.Description = 'Agent Island'
 $Link.Save()
+
+# The companion extension, packaged the way build-vsix.sh does, for each editor CLI on PATH.
+if ($EditorExtension) {
+    $Editors = @('code', 'cursor') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }
+    if (-not $Editors) { Write-Host 'No code or cursor command on PATH; skipped the editor extension.' }
+    else {
+        $Version = (Get-Content -Raw (Join-Path $Root 'vscode-ext\package.json') | ConvertFrom-Json).version
+        $Stage = Join-Path ([IO.Path]::GetTempPath()) ('agent-island-vsix-' + [Guid]::NewGuid())
+        New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'extension') | Out-Null
+        Copy-Item (Join-Path $Root 'vscode-ext\package.json'), (Join-Path $Root 'vscode-ext\extension.js') (Join-Path $Stage 'extension')
+        Set-Content -LiteralPath (Join-Path $Stage '[Content_Types].xml') -Encoding UTF8 -Value '<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json"/><Default Extension=".js" ContentType="application/javascript"/><Default Extension=".vsixmanifest" ContentType="text/xml"/></Types>'
+        Set-Content -LiteralPath (Join-Path $Stage 'extension.vsixmanifest') -Encoding UTF8 -Value @"
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Language="en-US" Id="agent-island-jump" Version="$Version" Publisher="abmbodj"/>
+    <DisplayName>Agent Island Jump</DisplayName>
+    <Description xml:space="preserve">Lets Agent Island focus the exact integrated terminal running an agent session.</Description>
+    <Properties><Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.80.0"/></Properties>
+  </Metadata>
+  <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
+  <Dependencies/>
+  <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/></Assets>
+</PackageManifest>
+"@
+        $Vsix = Join-Path $Dest 'agent-island-jump.vsix'
+        Remove-Item -Force $Vsix -ErrorAction SilentlyContinue
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $Vsix)
+        Remove-Item -Recurse -Force $Stage
+        foreach ($Editor in $Editors) { & $Editor --install-extension $Vsix --force }
+    }
+}
 
 Start-Process (Join-Path $Dest 'agent-island.exe')
 Write-Host "Installed $Dest\agent-island.exe"
