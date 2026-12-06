@@ -381,13 +381,16 @@ pub fn tilde(cwd: &str, home: &str) -> String {
     if home.is_empty() {
         return cwd.into();
     }
-    let lower = |s: &str| s.to_lowercase();
-    if lower(cwd) == lower(home) {
+    // Compared without regard to case, as Windows does, but cut by the original's own byte length.
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    if same(cwd, home) {
         return "~".into();
     }
     for sep in ['\\', '/'] {
         let prefix = format!("{home}{sep}");
-        if lower(cwd).starts_with(&lower(&prefix)) {
+        if let Some(head) = cwd.get(..prefix.len())
+            && same(head, &prefix)
+        {
             return format!("~{sep}{}", &cwd[prefix.len()..]);
         }
     }
@@ -443,6 +446,13 @@ mod tests {
 
     fn session(agent: &str, id: &str, state: State, cwd: &str) -> Session {
         Session { agent: agent.into(), id: id.into(), state, cwd: cwd.into(), project: Project::new(cwd).name(), ..Default::default() }
+    }
+
+    #[test]
+    fn tilde_ignores_case_and_never_cuts_inside_a_character() {
+        assert_eq!(tilde(r"c:\users\ann\dev", r"C:\Users\Ann"), r"~\dev");
+        assert_eq!(tilde(r"C:\İİ\x", r"C:\ii"), r"C:\İİ\x");
+        assert_eq!(tilde(r"C:\Users\Ann", r"C:\users\ann"), "~");
     }
 
     #[test]
