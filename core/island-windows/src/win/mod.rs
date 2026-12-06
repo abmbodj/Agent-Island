@@ -1,5 +1,5 @@
-//! The Win32 host: one instance per user, the core started in-process, and a hidden window that owns the
-//! tray icon. Snapshots arrive on core threads and are posted to the UI thread. The panel comes next.
+//! The Win32 host: one instance per user, the core started in-process, a hidden window that owns the tray
+//! icon, and the panel. Snapshots and call replies arrive on core threads and are posted to the UI thread.
 // Window handles are raw pointers that Win32 validates itself; these wrappers never dereference them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod app;
@@ -9,34 +9,46 @@ pub mod footer;
 pub mod frame;
 pub mod jump;
 pub mod list;
+pub mod panel;
+pub mod screens;
 pub mod settings;
 pub mod sound;
 pub mod tray;
 pub mod util;
 
-use crate::model::{Light, Snapshot, light, summary};
+use crate::model::{Snapshot, light, summary};
 use island_core::server::{Config, Core};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use util::wide;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const HOST_CLASS: &str = "AgentIslandHost";
-pub const WM_SNAPSHOT: u32 = WM_APP + 2;
 
-/// Taken at quit, which stops chat turns and removes the socket.
+/// Reply tags for core calls made from the panel.
+pub mod tag {
+    pub const CHATS: u32 = 1;
+}
+/// Ctrl+Alt+I, the Windows form of the Mac's Option-Command-I.
+const HOTKEY: i32 = 1;
+pub const WM_SNAPSHOT: u32 = WM_APP + 2;
+pub const WM_REPLY: u32 = WM_APP + 3;
+pub const WM_SUMMON: u32 = WM_APP + 4;
+
+/// Taken and dropped at quit, which stops chat turns and removes the socket.
 static CORE: Mutex<Option<Arc<Core>>> = Mutex::new(None);
-static HOST: AtomicIsize = AtomicIsize::new(0);
 
 fn core() -> Option<Arc<Core>> {
     CORE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+static HOST: AtomicIsize = AtomicIsize::new(0);
 
 pub fn host() -> HWND {
     HOST.load(Ordering::SeqCst) as HWND
@@ -47,6 +59,14 @@ pub fn send(cmd: &Value) {
     if let Some(core) = core() {
         core.send(cmd);
     }
+}
+
+/// A core call off the UI thread; the reply comes back as `WM_REPLY` with `tag`.
+pub fn call(req: Value, tag: u32) {
+    std::thread::spawn(move || {
+        let reply = core().map_or(Value::Null, |c| c.call(&req));
+        post(WM_REPLY, tag as usize, Box::new(reply));
+    });
 }
 
 fn post<T>(msg: u32, wparam: usize, payload: Box<T>) {
@@ -63,7 +83,6 @@ fn local_dir() -> PathBuf {
         .join("AgentIsland")
 }
 
-/// The core runs in this process; the hook binary ships beside the app and the core copies it into place.
 fn start_core() -> Result<(), String> {
     let support = local_dir();
     let hook = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("island-hook.exe"))).filter(|p| p.exists());
@@ -78,11 +97,10 @@ fn start_core() -> Result<(), String> {
     Ok(())
 }
 
-/// The latest snapshot and the tray icon on show.
+/// The tray icon on show; the snapshot itself lives in the app state.
 #[derive(Default)]
 struct Host {
-    snapshot: Snapshot,
-    light: Option<Light>,
+    light: Option<crate::model::Light>,
     icon: HICON,
 }
 
@@ -91,8 +109,8 @@ thread_local! {
 }
 
 fn refresh_tray(hwnd: HWND, re_add: bool) {
-    let (icon, tip) = STATE.with_borrow_mut(|h| {
-        let l = light(&h.snapshot);
+    let (l, tip) = app::with(|a| (light(&a.snapshot), summary(&a.snapshot))).unwrap_or((crate::model::Light::Off, String::new()));
+    let icon = STATE.with_borrow_mut(|h| {
         let changed = h.light != Some(l) || h.icon.is_null() || re_add;
         if changed {
             if !h.icon.is_null() {
@@ -101,7 +119,7 @@ fn refresh_tray(hwnd: HWND, re_add: bool) {
             h.icon = tray::icon(l);
             h.light = Some(l);
         }
-        (h.icon, summary(&h.snapshot))
+        h.icon
     });
     // The tooltip follows every snapshot; the icon is redrawn only when the light changes.
     if re_add {
@@ -112,29 +130,54 @@ fn refresh_tray(hwnd: HWND, re_add: bool) {
 }
 
 mod menu_id {
+    pub const OPEN: u32 = 1;
     pub const PAUSE: u32 = 2;
     pub const LOGIN: u32 = 3;
     pub const QUIT: u32 = 9;
 }
 
 fn tray_menu(hwnd: HWND) {
-    let paused = STATE.with_borrow(|h| h.snapshot.paused);
+    let paused = app::with(|a| a.snapshot.paused).unwrap_or(false);
     let login = settings::launches_at_login();
     let chosen = tray::menu(hwnd, &[
+        (menu_id::OPEN, "Open Agent Island", false),
+        (0, "", false),
         (menu_id::PAUSE, "Pause monitoring", paused),
         (menu_id::LOGIN, "Launch at login", login),
         (0, "", false),
         (menu_id::QUIT, "Quit Agent Island", false),
     ]);
     match chosen {
-        menu_id::PAUSE => send(&json!({"type": "pause", "paused": !paused})),
+        menu_id::OPEN => summon(),
+        menu_id::PAUSE => send(&serde_json::json!({"type": "pause", "paused": !paused})),
         menu_id::LOGIN => {
             settings::set_launch_at_login(!login);
         }
-        menu_id::QUIT => unsafe {
-            DestroyWindow(hwnd);
-        },
+        menu_id::QUIT => unsafe { DestroyWindow(hwnd); },
         _ => {}
+    }
+}
+
+/// Open the panel from the hotkey, the tray or a second launch.
+fn summon() {
+    panel::show(true);
+}
+
+/// Ask for the chat list when it may have changed; the reply comes back tagged.
+pub fn poll_chats() {
+    if let Some(req) = app::with(|a| a.chat_list_request()) {
+        call(req, tag::CHATS);
+    }
+}
+
+fn reply(tag: u32, v: Value) {
+    // Calls answer `{"ok": value}` or `{"error": message}`; screens get the value, or the error object.
+    let v = match v.get("ok") {
+        Some(ok) => ok.clone(),
+        None => v,
+    };
+    if tag == tag::CHATS && app::with(|a| a.take_chats(&v)).unwrap_or(false) && panel::visible() {
+        panel::relayout();
     }
 }
 
@@ -145,19 +188,36 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_SNAPSHOT => {
             let json = unsafe { Box::from_raw(lparam as *mut String) };
             if let Ok(s) = serde_json::from_str::<Snapshot>(&json) {
-                STATE.with_borrow_mut(|h| h.snapshot = s);
+                screens::snapshot(s);
                 refresh_tray(hwnd, false);
             }
             0
         }
+        WM_REPLY => {
+            let v = unsafe { Box::from_raw(lparam as *mut Value) };
+            reply(wparam as u32, *v);
+            0
+        }
+        WM_HOTKEY if wparam as i32 == HOTKEY => {
+            if panel::visible() { panel::hide() } else { summon() }
+            0
+        }
+        WM_SUMMON => {
+            summon();
+            0
+        }
         tray::CALLBACK => {
             // Version 4: the event is in the low word of lParam.
-            if (lparam as u32) & 0xFFFF == WM_CONTEXTMENU {
-                tray_menu(hwnd);
+            match (lparam as u32) & 0xFFFF {
+                WM_LBUTTONUP => panel::toggle(),
+                NIN_SELECT_KEY => summon(),
+                WM_CONTEXTMENU => tray_menu(hwnd),
+                _ => {}
             }
             0
         }
         WM_DESTROY => {
+            unsafe { UnregisterHotKey(hwnd, HOTKEY) };
             tray::remove(hwnd);
             unsafe { PostQuitMessage(0) };
             0
@@ -170,19 +230,32 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
     }
 }
 
-/// `agent-island --quit` asks a running island to quit cleanly (the installer uses it); a second launch
-/// otherwise leaves the first one running.
+const NIN_SELECT_KEY: u32 = windows_sys::Win32::UI::Shell::NIN_SELECT | windows_sys::Win32::UI::Shell::NINF_KEY;
+
+/// `agent-island --quit` asks a running island to quit cleanly (the installer uses it); otherwise a second
+/// launch opens the first one's panel.
 pub fn run() {
     let quit = std::env::args().any(|a| a == "--quit");
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, wide("Local\\AgentIsland.Instance").as_ptr()) };
     if quit || (!mutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS) {
         let other = unsafe { FindWindowW(wide(HOST_CLASS).as_ptr(), std::ptr::null()) };
-        if quit && !other.is_null() {
-            unsafe { PostMessageW(other, WM_CLOSE, 0, 0) };
+        if !other.is_null() {
+            if quit {
+                unsafe { PostMessageW(other, WM_CLOSE, 0, 0) };
+            } else {
+                // The running island may only take the foreground if this launch, which has it, allows it.
+                let mut pid = 0;
+                unsafe {
+                    GetWindowThreadProcessId(other, &mut pid);
+                    AllowSetForegroundWindow(pid);
+                    PostMessageW(other, WM_SUMMON, 0, 0);
+                }
+            }
         }
         return;
     }
+
     let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
     let class = wide(HOST_CLASS);
     let wc = WNDCLASSEXW {
@@ -200,6 +273,8 @@ pub fn run() {
     }
     HOST.store(hwnd as isize, Ordering::SeqCst);
     refresh_tray(hwnd, true);
+    // Taken by another app: the tray still opens the panel.
+    unsafe { RegisterHotKey(hwnd, HOTKEY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I' as u32) };
     if let Err(e) = start_core() {
         let text = wide(format!("Agent Island couldn't start: {e}"));
         unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), wide("Agent Island").as_ptr(), MB_ICONERROR) };
@@ -207,13 +282,42 @@ pub fn run() {
     }
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        let panel = panel::hwnd();
+        if !panel.is_null() && (msg.hwnd == panel || unsafe { IsChild(panel, msg.hwnd) } != 0) {
+            if msg.message == WM_KEYDOWN && panel_key(msg.wParam as u32) {
+                continue;
+            }
+            // Tab and Shift+Tab between the panel's controls.
+            if unsafe { IsDialogMessageW(panel, &msg) } != 0 {
+                continue;
+            }
+        }
         unsafe {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
-    // Stop chat turns now: another thread still holding the core would keep it from dropping.
+    // Stop the panel's chat turns now: a core call still running on another thread holds the core, so
+    // dropping this reference alone might not.
     if let Some(core) = CORE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         core.shutdown();
     }
+}
+
+/// Enter and Esc for the whole panel, before the fields see them: Enter presses the focused button or
+/// sends the focused field (Shift+Enter is a new line in the composer), Esc goes back or closes.
+fn panel_key(vk: u32) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_ESCAPE, VK_RETURN, VK_SHIFT};
+    let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    if vk == VK_RETURN as u32 && !shift {
+        if !panel::press_focused() {
+            screens::enter();
+        }
+        return true;
+    }
+    if vk == VK_ESCAPE as u32 {
+        screens::escape();
+        return true;
+    }
+    panel::key(vk)
 }
