@@ -388,7 +388,8 @@ unsafe extern "system" fn foreground(_hook: HWINEVENTHOOK, _event: u32, hwnd: HW
 }
 
 /// Enter and Esc for the whole panel, before the fields see them: Enter presses the focused button or
-/// sends the focused field (Shift+Enter is a new line in the composer), Esc goes back or closes.
+/// sends the focused field (Shift+Enter is a new line in the composer), Esc goes back or closes, and Ctrl+V
+/// with an image on the clipboard attaches it to the message.
 fn panel_key(vk: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_ESCAPE, VK_RETURN, VK_SHIFT};
     let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
@@ -400,6 +401,10 @@ fn panel_key(vk: u32) -> bool {
     }
     if vk == VK_ESCAPE as u32 {
         screens::escape();
+        return true;
+    }
+    let ctrl = unsafe { GetKeyState(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL as i32) } < 0;
+    if ctrl && vk == 'V' as u32 && chat::paste_image() {
         return true;
     }
     panel::key(vk)

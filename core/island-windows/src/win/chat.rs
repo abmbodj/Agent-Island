@@ -51,6 +51,8 @@ mod code {
     pub const SKIP: u32 = 20;
     pub const COMMANDS: u32 = 21;
     pub const ULTRACODE: u32 = 22;
+    pub const IMAGE: u32 = 23;
+    pub const IMAGES_CLEAR: u32 = 24;
     /// Option `o` of question `q` is `PICK + q * 16 + o`.
     pub const PICK: u32 = 100;
 }
@@ -90,6 +92,8 @@ struct Convo {
     core_error: Option<String>,
     /// Options picked on the open question card, kept until it's submitted or replaced.
     picks: Picks,
+    /// Images for the next message (Claude only), as the core takes them.
+    images: Vec<Value>,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -350,17 +354,17 @@ fn options_of(c: &Convo, agent: Option<&str>) -> AgentOptions {
 /// Send the composer: start a chat, or add a turn to the open one.
 pub fn send() {
     let text = super::fields::text(panel::field(Field::Composer)).trim().to_string();
-    if text.is_empty() {
+    if text.is_empty() && with(|c| c.images.is_empty()).unwrap_or(true) {
         return;
     }
     // Only the new-chat screen starts a chat; a history waiting for its id sends nothing yet.
     let composing = app::with(|a| a.screen == Screen::Compose).unwrap_or(false);
     let agent = app::with(|a| conversation_agent(a)).flatten();
     let req = with(|c| match c.id {
-        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text, "settings": c.turn.settings(&options_of(c, agent.as_deref()))}), tag::DONE)),
+        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text, "images": std::mem::take(&mut c.images), "settings": c.turn.settings(&options_of(c, agent.as_deref()))}), tag::DONE)),
         None if composing && !c.starting => {
             c.starting = true;
-            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "settings": c.turn.settings(&options_of(c, None))}), tag::START))
+            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "images": std::mem::take(&mut c.images), "settings": c.turn.settings(&options_of(c, None))}), tag::START))
         }
         None => None,
     })
@@ -454,6 +458,7 @@ pub fn custom(n: u32) {
                 c.agent = if c.agent == "claude" { "codex".into() } else { "claude".into() };
                 // Models and modes differ per agent; start the new one on its defaults.
                 c.turn = Turn::default();
+                c.images.clear();
                 c.agent.clone()
             });
             if let Some(a) = agent {
@@ -535,6 +540,18 @@ pub fn custom(n: u32) {
                     windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(field, windows_sys::Win32::UI::Controls::EM_SETSEL, end as usize, end as isize);
                 }
             }
+        }
+        code::IMAGE => {
+            // While the Open dialog has focus the panel stays open, as for the folder picker.
+            with(|c| c.picking = true);
+            let bytes = choose_image();
+            with(|c| c.picking = false);
+            if let Some(bytes) = bytes {
+                attach(&bytes);
+            }
+        }
+        code::IMAGES_CLEAR => {
+            with(|c| c.images.clear());
         }
         code::SUBMIT | code::SKIP => {
             // Skip declines the question; the agent carries on without an answer.
@@ -704,6 +721,12 @@ pub fn layout(app: &App, f: &mut Frame) {
     }
     if turn_agent == "claude" {
         chips.push(("/".into(), code::COMMANDS, false));
+        let images = with(|c| c.images.len()).unwrap_or(0);
+        chips.push(match images {
+            0 => ("Image\u{2026}".into(), code::IMAGE, false),
+            1 => ("1 image \u{d7}".into(), code::IMAGES_CLEAR, true),
+            n => (format!("{n} images \u{d7}"), code::IMAGES_CLEAR, true),
+        });
     }
     // The chips wrap onto as many rows as the panel's width needs.
     let chip_rows = {
@@ -807,4 +830,67 @@ pub fn layout(app: &App, f: &mut Frame) {
     f.chip(right - send_w, f.y + f.px(2.0), h, "Send", Act::Custom(code::SEND), true);
     f.y += h + f.px(16.0);
     f.y = f.y.max(height);
+}
+
+/// Add an image to the next message, or say why it can't be one.
+fn attach(bytes: &[u8]) {
+    match crate::image::attach(bytes) {
+        Ok(image) => with(|c| {
+            c.images.push(image);
+            c.error = None;
+        }),
+        Err(e) => with(|c| c.error = Some(e.into())),
+    };
+}
+
+/// The bytes of an image file chosen in the system's Open dialog.
+fn choose_image() -> Option<Vec<u8>> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW};
+    let filter: Vec<u16> = "Images\0*.png;*.jpg;*.jpeg;*.gif;*.webp\0\0".encode_utf16().collect();
+    let mut path = [0u16; 1024];
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: panel::hwnd(),
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        ..unsafe { std::mem::zeroed() }
+    };
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    std::fs::read(super::util::from_wide(&path)).ok()
+}
+
+/// Ctrl+V in the composer with an image on the clipboard (as PNG, which screenshots and browsers put
+/// there) attaches it; text pastes as usual.
+pub fn paste_image() -> bool {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    let in_composer = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == panel::field(Field::Composer);
+    let claude = app::with(|a| conversation_agent(a)).flatten().or_else(|| with(|c| c.agent.clone())).is_some_and(|a| a == "claude");
+    if !in_composer || !claude {
+        return false;
+    }
+    let png = unsafe { RegisterClipboardFormatW(super::util::wide("PNG").as_ptr()) };
+    // Text next to the image (cells copied from a spreadsheet, say) pastes as text.
+    let text = unsafe { IsClipboardFormatAvailable(windows_sys::Win32::System::Ole::CF_UNICODETEXT as u32) } != 0;
+    if text || png == 0 || unsafe { IsClipboardFormatAvailable(png) } == 0 || unsafe { OpenClipboard(panel::hwnd()) } == 0 {
+        return false;
+    }
+    let bytes = unsafe {
+        let mem = GetClipboardData(png);
+        let p = if mem.is_null() { std::ptr::null_mut() } else { GlobalLock(mem) };
+        let bytes = (!p.is_null()).then(|| std::slice::from_raw_parts(p.cast::<u8>(), GlobalSize(mem)).to_vec());
+        if !p.is_null() {
+            GlobalUnlock(mem);
+        }
+        CloseClipboard();
+        bytes
+    };
+    let Some(bytes) = bytes else { return false };
+    attach(&bytes);
+    panel::relayout();
+    true
 }
