@@ -7,8 +7,7 @@ use crate::model::{Session, State};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 
 pub mod tag {
     pub const READY: u32 = 20;
@@ -79,7 +78,7 @@ pub fn reply(t: u32, v: Value) {
             let result = &v["result"];
             let next = match (result["ok"]["url"].as_str(), result["error"].as_str()) {
                 (Some(url), _) => {
-                    open(url);
+                    super::util::open(url);
                     Pr::Done(url.to_string())
                 }
                 (None, Some("Cancelled")) => Pr::Ready(ready),
@@ -93,10 +92,6 @@ pub fn reply(t: u32, v: Value) {
         }
         _ => {}
     }
-}
-
-fn open(url: &str) {
-    unsafe { ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
 }
 
 /// The PR item for a session's row menu, if its branch has one.
@@ -131,7 +126,7 @@ pub fn act(id: u32, s: &Session) {
         }
         VIEW => {
             if let Some(Pr::Done(url)) = PRS.with_borrow(|p| p.get(&s.id).cloned()) {
-                open(&url);
+                super::util::open(&url);
             }
         }
         _ => {}
