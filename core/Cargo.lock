@@ -134,6 +134,7 @@ dependencies = [
 name = "island-windows"
 version = "0.9.0"
 dependencies = [
+ "island-core",
  "serde",
  "serde_json",
  "windows-sys",
