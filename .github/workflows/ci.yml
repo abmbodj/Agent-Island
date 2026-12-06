@@ -51,6 +51,6 @@ jobs:
         run: cargo test -p island-ipc
       - name: Rust tests (unit + E2E hook→socket→core)
         timeout-minutes: 15
-        run: cargo test --workspace -- --test-threads=1
+        run: cargo test --workspace
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings -A clippy::style -A clippy::complexity

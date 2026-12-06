@@ -308,28 +308,11 @@ fn approval_waits_for_the_island_and_prints_claudes_decision() {
 #[test]
 fn answering_in_the_terminal_releases_the_hook_with_no_decision() {
     let h = start("terminal-answer");
-    // Temporary watchdog: Windows CI hangs somewhere in this test; name the step and the core's state.
-    let step = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-    let (watch, snaps) = (step.clone(), h.snapshots.clone());
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(30));
-        if watch.load(std::sync::atomic::Ordering::SeqCst) == 5 {
-            return;
-        }
-        let last = snaps.lock().unwrap().last().cloned().unwrap_or(Value::Null);
-        // Straight to stderr: the test harness captures eprintln!.
-        let _ = writeln!(std::io::stderr(), "STUCK at step {}; last snapshot: {last}", watch.load(std::sync::atomic::Ordering::SeqCst));
-        std::process::exit(101);
-    });
     let child = spawn_hook(&h, "PermissionRequest-Bash");
-    step.store(2, std::sync::atomic::Ordering::SeqCst);
     let held = wait_for(&h, |s| s["attention"] == 1);
     assert_eq!(held["attention"], 1, "the request is held: {held}");
-    step.store(3, std::sync::atomic::Ordering::SeqCst);
     h.hook("PostToolUse-Bash", serde_json::json!({}));
-    step.store(4, std::sync::atomic::Ordering::SeqCst);
     let out = finish(&h, child);
-    step.store(5, std::sync::atomic::Ordering::SeqCst);
     assert!(out.status.success());
     assert!(out.stdout.is_empty(), "no decision: the terminal already answered");
     assert_eq!(h.last()["attention"], 0);

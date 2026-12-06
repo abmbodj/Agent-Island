@@ -46,7 +46,10 @@ fn check(result: i32) -> io::Result<()> {
 /// A socket that child processes can't inherit (Rust's `Command` spawns with inheritable handles on).
 fn socket() -> io::Result<Socket> {
     startup()?;
-    let s = unsafe { ws::WSASocketW(AF_UNIX as i32, ws::SOCK_STREAM, 0, std::ptr::null(), 0, ws::WSA_FLAG_NO_HANDLE_INHERIT) };
+    // Overlapped, as `socket()` would make it: a handle opened for synchronous I/O runs one call at a time,
+    // so a write would wait behind a read pending on another thread, and read timeouts would never fire.
+    let flags = ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT;
+    let s = unsafe { ws::WSASocketW(AF_UNIX as i32, ws::SOCK_STREAM, 0, std::ptr::null(), 0, flags) };
     if s == ws::INVALID_SOCKET { Err(last_error()) } else { Ok(Socket(s)) }
 }
 
