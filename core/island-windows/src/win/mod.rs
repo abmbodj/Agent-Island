@@ -7,8 +7,10 @@ pub mod cards;
 pub mod fields;
 pub mod footer;
 pub mod frame;
+pub mod jump;
 pub mod list;
 pub mod settings;
+pub mod sound;
 pub mod tray;
 pub mod util;
 
