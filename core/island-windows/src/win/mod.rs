@@ -10,6 +10,7 @@ pub mod frame;
 pub mod jump;
 pub mod list;
 pub mod panel;
+pub mod rename;
 pub mod screens;
 pub mod settings;
 pub mod sound;
@@ -282,6 +283,9 @@ pub fn run() {
     }
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        if rename::dialog_message(&msg) {
+            continue;
+        }
         let panel = panel::hwnd();
         if !panel.is_null() && (msg.hwnd == panel || unsafe { IsChild(panel, msg.hwnd) } != 0) {
             if msg.message == WM_KEYDOWN && panel_key(msg.wParam as u32) {
