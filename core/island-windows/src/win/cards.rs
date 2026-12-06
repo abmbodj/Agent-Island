@@ -82,8 +82,7 @@ pub fn layout(app: &App, f: &mut Frame) {
         let h = f.px(28.0);
         let mut x = left;
         x += response(f, app, x, f.y, h, "deny", item, "Deny", Act::Deny(item.id), false) + f.px(8.0);
-        let w = f.chip(x, f.y, h, &format!("Answer in {agent}"), Act::AnswerIn(key), false);
-        let _ = w;
+        f.chip(x, f.y, h, &format!("Answer in {agent}"), Act::AnswerIn(key), false);
         // Allow sits at the right edge, Allow for session beside it.
         let allow_w = f.measure("Allow", Font::Strong) + f.px(20.0);
         let mut rx = right - allow_w;
@@ -141,12 +140,12 @@ fn note_and_detail(f: &mut Frame, item: &Attention, left: i32, right: i32, detai
 
 fn question(app: &App, f: &mut Frame, item: &Attention, left: i32, right: i32) {
     let Some(q) = app.responder.question(item) else {
-        // Every answer is in and waits out its undo window.
-        let h = f.px(28.0);
-        f.chip(left, f.y, h, "Undo", Act::Undo, true);
-        f.y += h;
+        // A question request that came with no questions: only its title to show.
+        f.para(left, right, &item.title, Font::Title, color::INK, 3);
         return;
     };
+    // A chosen option waits out its undo window with its question still current.
+    let staged = app.responder.staged.as_ref().filter(|s| s.id == item.id && s.button.starts_with("option")).map(|s| s.button.clone());
     if !q.header.is_empty() || item.questions.len() > 1 {
         let pos = item.questions.iter().position(|x| x == q).unwrap_or(0) + 1;
         let label = if item.questions.len() > 1 { format!("{}  \u{b7}  Question {pos} of {}", q.header, item.questions.len()) } else { q.header.clone() };
@@ -156,7 +155,7 @@ fn question(app: &App, f: &mut Frame, item: &Attention, left: i32, right: i32) {
     f.para(left, right, &q.question, Font::Title, color::INK, 5);
     f.y += f.px(8.0);
     for (n, opt) in q.options.iter().enumerate() {
-        let picked = app.responder.picked(item, &opt.label);
+        let picked = app.responder.picked(item, &opt.label) || staged.as_deref() == Some(format!("option{n}").as_str());
         let number = if n < 9 { format!("{}", n + 1) } else { String::new() };
         let mark = if q.multi_select { if picked { "\u{2611}" } else { "\u{2610}" } } else { number.as_str() };
         let label = if opt.description.is_empty() { format!("{mark}   {}", opt.label) } else { format!("{mark}   {}  \u{2014}  {}", opt.label, opt.description) };
@@ -167,6 +166,11 @@ fn question(app: &App, f: &mut Frame, item: &Attention, left: i32, right: i32) {
     }
     f.y += f.px(4.0);
     let h = f.px(28.0);
+    if let Some(button) = staged {
+        response(f, app, left, f.y, h, &button, item, "", Act::Undo, true);
+        f.y += h;
+        return;
+    }
     if q.allows_other || q.options.is_empty() {
         let submit_w = f.measure("Submit", Font::Strong) + f.px(20.0);
         f.field(Field::Answer, RECT { left, top: f.y + f.px(2.0), right: right - submit_w - f.px(8.0), bottom: f.y + h - f.px(2.0) });
