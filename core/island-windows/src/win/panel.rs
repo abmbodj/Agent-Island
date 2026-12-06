@@ -19,7 +19,6 @@ const CLASS: &str = "AgentIslandPanel";
 const FIRST_BUTTON: i32 = 1000;
 pub const TIMER_TICK: usize = 1;
 pub const TIMER_FAST: usize = 2;
-pub const TIMER_TRANSCRIPT: usize = 3;
 pub const LIST_WIDTH: f32 = 440.0;
 pub const CHAT_WIDTH: f32 = 640.0;
 
