@@ -317,7 +317,8 @@ fn answering_in_the_terminal_releases_the_hook_with_no_decision() {
             return;
         }
         let last = snaps.lock().unwrap().last().cloned().unwrap_or(Value::Null);
-        eprintln!("STUCK at step {}; last snapshot: {last}", watch.load(std::sync::atomic::Ordering::SeqCst));
+        // Straight to stderr: the test harness captures eprintln!.
+        let _ = writeln!(std::io::stderr(), "STUCK at step {}; last snapshot: {last}", watch.load(std::sync::atomic::Ordering::SeqCst));
         std::process::exit(101);
     });
     let child = spawn_hook(&h, "PermissionRequest-Bash");
