@@ -615,6 +615,13 @@ fn codex_titles(home: &Path, request: &Value) -> Option<Value> {
     Some(json!({"revision": revision, "titles": titles}))
 }
 
+impl Core {
+    /// Stop every chat turn now, for a host that quits while other threads still hold the core.
+    pub fn shutdown(&self) {
+        self.chats.kill_all();
+    }
+}
+
 impl Drop for Core {
     fn drop(&mut self) {
         self.chats.kill_all();
