@@ -4,6 +4,7 @@
 use super::app::{self, App, Conversation, Screen};
 use super::panel::{self, Act, Field, Frame, Look};
 use super::util::{Font, color};
+use crate::ask::{self, Picks};
 use crate::rtf::{self, Entry, View};
 use crate::turn::{AgentOptions, Turn, effort_label};
 use std::collections::HashMap;
@@ -46,6 +47,9 @@ mod code {
     pub const FAST: u32 = 16;
     pub const RETRY: u32 = 17;
     pub const SIGN_IN: u32 = 18;
+    pub const SUBMIT: u32 = 19;
+    pub const SKIP: u32 = 20;
+    /// Option `o` of question `q` is `PICK + q * 16 + o`.
     pub const PICK: u32 = 100;
 }
 
@@ -82,6 +86,8 @@ struct Convo {
     /// The chat's error as the core last reported it; `error` also holds the panel's own messages, which
     /// a poll replaces only when the core's error changes.
     core_error: Option<String>,
+    /// Options picked on the open question card, kept until it's submitted or replaced.
+    picks: Picks,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -259,7 +265,11 @@ fn take(v: &Value) {
         if let Some(m) = v["metaRevision"].as_str().filter(|m| *m != c.meta) {
             c.meta = m.to_string();
             c.approval = v.get("approval").filter(|a| !a.is_null()).cloned();
-            c.question = v.get("question").filter(|q| !q.is_null()).cloned();
+            let question = v.get("question").filter(|q| !q.is_null()).cloned();
+            if question != c.question {
+                c.picks.clear();
+            }
+            c.question = question;
             c.plans = v["plans"].as_array().cloned().unwrap_or_default();
             changed = true;
         }
@@ -495,14 +505,34 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatPlan", "id": id, "version": version, "action": action, "feedback": feedback}), tag::DONE);
             }
         }
+        code::SUBMIT | code::SKIP => {
+            // Skip declines the question; the agent carries on without an answer.
+            let answers = with(|c| {
+                let set = c.question.take()?;
+                let out = if n == code::SKIP { Value::Null } else if ask::ready(&set, &c.picks) { ask::answers(&set, &c.picks) } else {
+                    c.question = Some(set);
+                    return None;
+                };
+                c.picks.clear();
+                Some(out)
+            })
+            .flatten();
+            if let (Some(id), Some(answers)) = (id, answers) {
+                let mut req = json!({"op": "chatAnswer", "id": id});
+                if !answers.is_null() {
+                    req["answers"] = answers;
+                }
+                call(req, tag::DONE);
+            }
+        }
         p if p >= code::PICK => {
+            let (q, o) = (((p - code::PICK) / 16) as usize, ((p - code::PICK) % 16) as usize);
             let answer = with(|c| {
-                let q = c.question.as_ref()?;
-                let first = q["questions"].get(0)?;
-                let label = first["options"].get((p - code::PICK) as usize)?["label"].as_str()?.to_string();
-                let question = first["question"].as_str()?.to_string();
+                let set = c.question.clone()?;
+                let answer = ask::pick(&set, &mut c.picks, q, o)?;
                 c.question = None;
-                Some(json!({ question: label }))
+                c.picks.clear();
+                Some(answer)
             })
             .flatten();
             if let (Some(id), Some(answers)) = (id, answer) {
@@ -523,6 +553,60 @@ fn ready_plan(plans: &[Value]) -> Option<u64> {
 fn conversation_agent(a: &App) -> Option<String> {
     let id = with(|c| c.id).flatten()?;
     a.chats.iter().find(|c| c.id == id).map(|c| c.agent.clone())
+}
+
+/// The question card: one single-choice question lists its options to click; more questions, or a
+/// multi-select one, flow their options as chips to pick, then Submit. Skip declines. With `measure`, only
+/// returns the height it takes.
+fn question_card(f: &mut Frame, set: &Value, picks: &Picks, left: i32, right: i32, h: i32, measure: bool) -> i32 {
+    let start = f.y;
+    let immediate = ask::immediate(set);
+    let gap = f.px(6.0);
+    let line = f.px(22.0);
+    let mut y = 0;
+    for (q, item) in set["questions"].as_array().into_iter().flatten().take(4).enumerate() {
+        if !measure {
+            f.y = start + y;
+            f.para(left, right, item["question"].as_str().unwrap_or_default(), Font::Strong, color::INK, 1);
+        }
+        y += line;
+        let options = item["options"].as_array().into_iter().flatten().take(if immediate { 9 } else { 15 });
+        if immediate {
+            for (n, o) in options.enumerate() {
+                let label = o["label"].as_str().unwrap_or_default();
+                if !measure {
+                    let look = Look::Plain { label: format!("{}   {label}", n + 1), font: Font::Body, color: color::INK, fill: Some(color::LIFT_BLOCK), left: true };
+                    f.button(RECT { left, top: start + y, right, bottom: start + y + h }, look, Act::Custom(code::PICK + n as u32), format!("Option {}: {label}", n + 1));
+                }
+                y += h + f.px(4.0);
+            }
+            continue;
+        }
+        let chosen = picks.get(&q).cloned().unwrap_or_default();
+        let mut x = left;
+        for (n, o) in options.enumerate() {
+            let label = o["label"].as_str().unwrap_or_default();
+            let w = f.measure(label, Font::Strong) + f.px(20.0);
+            if x > left && x + w > right {
+                x = left;
+                y += h + gap;
+            }
+            if !measure {
+                f.chip(x, start + y, h, label, Act::Custom(code::PICK + (q * 16 + n) as u32), chosen.contains(&n));
+            }
+            x += w + gap;
+        }
+        y += h + f.px(10.0);
+    }
+    if !measure {
+        let mut x = left;
+        if !immediate {
+            x += f.chip(x, start + y, h, "Submit", Act::Custom(code::SUBMIT), ask::ready(set, picks)) + f.px(8.0);
+        }
+        f.chip(x, start + y, h, "Skip", Act::Custom(code::SKIP), false);
+        f.y = start + y + h + f.px(8.0);
+    }
+    y + h + f.px(8.0)
 }
 
 pub fn layout(app: &App, f: &mut Frame) {
@@ -601,10 +685,9 @@ pub fn layout(app: &App, f: &mut Frame) {
     if approval.is_some() {
         below += h + f.px(44.0);
     }
-    let options = question.as_ref().and_then(|q| q["questions"].get(0)).and_then(|q| q["options"].as_array()).map_or(0, |o| o.len().min(6));
-    if question.is_some() {
-        below += f.px(30.0) + (h + f.px(4.0)) * options as i32;
-    }
+    let picks = with(|c| c.picks.clone()).unwrap_or_default();
+    let card = question.as_ref().map(|set| question_card(f, set, &picks, left, right, h, true)).unwrap_or(0);
+    below += card;
     let height = f.limit;
     let transcript_bottom = (height - below).max(f.y + f.px(80.0));
     f.field(Field::Transcript, RECT { left, top: f.y, right, bottom: transcript_bottom });
@@ -619,14 +702,8 @@ pub fn layout(app: &App, f: &mut Frame) {
         f.chip(left + w + f.px(8.0), f.y, h, "Allow", Act::Custom(code::ALLOW), true);
         f.y += h + f.px(8.0);
     }
-    if let Some(q) = question.as_ref().and_then(|q| q["questions"].get(0)) {
-        f.para(left, right, q["question"].as_str().unwrap_or_default(), Font::Strong, color::INK, 1);
-        for (n, o) in q["options"].as_array().into_iter().flatten().take(6).enumerate() {
-            let label = o["label"].as_str().unwrap_or_default().to_string();
-            let look = Look::Plain { label: format!("{}   {label}", n + 1), font: Font::Body, color: color::INK, fill: Some(color::LIFT_BLOCK), left: true };
-            f.button(RECT { left, top: f.y, right, bottom: f.y + h }, look, Act::Custom(code::PICK + n as u32), format!("Option {}: {label}", n + 1));
-            f.y += h + f.px(4.0);
-        }
+    if let Some(set) = &question {
+        question_card(f, set, &picks, left, right, h, false);
     }
     if let Some(version) = plan {
         f.para(left, right, &format!("Plan v{version} is ready for review"), Font::Strong, color::AMBER, 1);
