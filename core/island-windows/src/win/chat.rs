@@ -5,6 +5,8 @@ use super::app::{self, App, Conversation, Screen};
 use super::panel::{self, Act, Field, Frame, Look};
 use super::util::{Font, color};
 use crate::rtf::{self, Entry, View};
+use crate::turn::{AgentOptions, Turn, effort_label};
+use std::collections::HashMap;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use windows_sys::Win32::Foundation::RECT;
@@ -20,6 +22,8 @@ pub mod tag {
     pub const DONE: u32 = 5;
     /// A live Codex usage read; the core folds the result into the next snapshot.
     pub const USAGE: u32 = 6;
+    /// The installed CLIs' model menus (`chatOptions`).
+    pub const OPTIONS: u32 = 7;
 }
 
 /// `Act::Custom` codes for this screen.
@@ -37,6 +41,9 @@ mod code {
     pub const HANDOFF: u32 = 11;
     pub const HANDOFF_CANCEL: u32 = 12;
     pub const MODE: u32 = 13;
+    pub const MODEL: u32 = 14;
+    pub const EFFORT: u32 = 15;
+    pub const FAST: u32 = 16;
     pub const PICK: u32 = 100;
 }
 
@@ -62,8 +69,12 @@ struct Convo {
     picking: bool,
     /// Delete was pressed once; the second press deletes.
     confirm_delete: bool,
-    /// The permission mode (Claude) or sandbox (Codex) for the next turn; empty is the agent's default.
-    mode: String,
+    /// The next turn's model, effort, fast mode and permission mode (Claude) or sandbox (Codex).
+    turn: Turn,
+    /// Each agent's model menus, as the core last read them from its CLI.
+    options: HashMap<String, AgentOptions>,
+    /// When the menus were last asked for, while the core is still reading them.
+    options_at: i64,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -108,6 +119,8 @@ pub fn opened() {
         Some((Screen::Chat(Conversation::History(_)), Some(req))) => call(req, tag::HISTORY),
         _ => {}
     }
+    with(|c| c.options_at = super::util::now_ms());
+    call(json!({"op": "chatOptions", "refresh": true}), tag::OPTIONS);
     unsafe { SetTimer(panel::hwnd(), panel::TIMER_TRANSCRIPT, 700, None) };
     super::fields::set_rtf(panel::field(Field::Transcript), &rtf::transcript(&[], &View::default()), true);
     super::fields::set_text(panel::field(Field::Composer), "");
@@ -132,6 +145,17 @@ pub fn picking() -> bool {
 }
 
 pub fn poll() {
+    let again = with(|c| {
+        let now = super::util::now_ms();
+        let due = c.options.values().any(|o| o.loading) && now - c.options_at >= 2_000;
+        if due {
+            c.options_at = now;
+        }
+        due
+    });
+    if again == Some(true) {
+        call(json!({"op": "chatOptions"}), tag::OPTIONS);
+    }
     let req = with(|c| {
         let id = c.id?;
         if c.waiting {
@@ -172,6 +196,17 @@ pub fn reply(t: u32, generation: u32, v: Value) {
                 with(|c| c.error = Some(e.to_string()));
                 panel::relayout();
             }
+        }
+        tag::OPTIONS => {
+            let Ok(options) = serde_json::from_value::<HashMap<String, AgentOptions>>(v) else { return };
+            let agent = app::with(|a| conversation_agent(a)).flatten();
+            with(|c| {
+                c.options = options;
+                let agent = agent.unwrap_or_else(|| c.agent.clone());
+                let o = c.options.get(&agent).cloned().unwrap_or_default();
+                c.turn.fit(&o);
+            });
+            panel::relayout();
         }
         tag::DONE => {
             if let Some(e) = v["error"].as_str() {
@@ -279,9 +314,9 @@ fn modes(agent: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// A turn's settings: the chosen mode, or none for the agent's own default.
-fn settings(mode: &str) -> Value {
-    if mode.is_empty() { Value::Null } else { json!({"mode": mode}) }
+/// The menus for the open chat's agent, or the composer's when it hasn't started.
+fn options_of(c: &Convo, agent: Option<&str>) -> AgentOptions {
+    c.options.get(agent.unwrap_or(&c.agent)).cloned().unwrap_or_default()
 }
 
 /// Send the composer: start a chat, or add a turn to the open one.
@@ -292,11 +327,12 @@ pub fn send() {
     }
     // Only the new-chat screen starts a chat; a history waiting for its id sends nothing yet.
     let composing = app::with(|a| a.screen == Screen::Compose).unwrap_or(false);
+    let agent = app::with(|a| conversation_agent(a)).flatten();
     let req = with(|c| match c.id {
-        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text, "settings": settings(&c.mode)}), tag::DONE)),
+        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text, "settings": c.turn.settings(&options_of(c, agent.as_deref()))}), tag::DONE)),
         None if composing && !c.starting => {
             c.starting = true;
-            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "settings": settings(&c.mode)}), tag::START))
+            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "settings": c.turn.settings(&options_of(c, None))}), tag::START))
         }
         None => None,
     })
@@ -345,19 +381,29 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatPermission", "id": id, "requestId": request, "allow": n == code::ALLOW}), tag::DONE);
             }
         }
-        code::MODE => {
+        code::MODE | code::MODEL | code::EFFORT | code::FAST => {
             let agent = app::with(|a| conversation_agent(a)).flatten();
             with(|c| {
-                let list = modes(agent.as_deref().unwrap_or(&c.agent));
-                let at = list.iter().position(|(id, _)| *id == c.mode).unwrap_or(0);
-                c.mode = list[(at + 1) % list.len()].0.to_string();
+                let o = options_of(c, agent.as_deref());
+                let t = &mut c.turn;
+                match n {
+                    code::MODE => {
+                        let list = modes(agent.as_deref().unwrap_or(&c.agent));
+                        let at = list.iter().position(|(id, _)| *id == t.mode).unwrap_or(0);
+                        t.mode = list[(at + 1) % list.len()].0.to_string();
+                        t.fit(&o);
+                    }
+                    code::MODEL => t.next_model(&o),
+                    code::EFFORT => t.next_effort(&o),
+                    _ => t.fast = !t.fast && t.fast_offered(&o),
+                }
             });
         }
         code::AGENT => {
             let agent = with(|c| {
                 c.agent = if c.agent == "claude" { "codex".into() } else { "claude".into() };
-                // Modes differ per agent; start the new one on its default.
-                c.mode.clear();
+                // Models and modes differ per agent; start the new one on its defaults.
+                c.turn = Turn::default();
                 c.agent.clone()
             });
             if let Some(a) = agent {
@@ -489,7 +535,7 @@ pub fn layout(app: &App, f: &mut Frame) {
     f.y = top + h + f.px(8.0);
 
     // Everything below the transcript, measured first so the transcript takes the rest.
-    let mut below = h + f.px(20.0);
+    let mut below = h + f.px(20.0) + h + f.px(8.0);
     let composing = app.screen == Screen::Compose && id.is_none();
     if composing {
         below += h + f.px(8.0);
@@ -549,13 +595,24 @@ pub fn layout(app: &App, f: &mut Frame) {
         f.chip(left + w + f.px(8.0), f.y, h, &folder, Act::Custom(code::FOLDER), false);
         f.y += h + f.px(8.0);
     }
-    let send_w = f.measure("Send", Font::Strong) + f.px(20.0);
-    // The mode for the next turn sits before the message box; a click moves to the next one.
-    let mode = with(|c| c.mode.clone()).unwrap_or_default();
+    // The next turn's choices sit above the message box; a click on one moves to its next value.
     let turn_agent = conversation_agent(app).unwrap_or_else(|| agent.clone());
-    let mode_name = modes(&turn_agent).iter().find(|(id, _)| *id == mode).map_or("Default", |(_, n)| n);
-    let mode_w = f.chip(left, f.y + f.px(2.0), h, mode_name, Act::Custom(code::MODE), false);
-    f.field(Field::Composer, RECT { left: left + mode_w + f.px(8.0), top: f.y, right: right - send_w - f.px(8.0), bottom: f.y + h + f.px(4.0) });
+    let (turn, o) = with(|c| (c.turn.clone(), options_of(c, Some(&turn_agent)))).unwrap_or_default();
+    let mode_name = modes(&turn_agent).iter().find(|(id, _)| *id == turn.mode).map_or("Default", |(_, n)| n).to_string();
+    let mut chips = vec![(mode_name, code::MODE, false), (turn.model_label(&o), code::MODEL, false)];
+    if !turn.efforts(&o).is_empty() {
+        chips.push((effort_label(&turn.effort), code::EFFORT, false));
+    }
+    if turn.fast_offered(&o) {
+        chips.push(("Fast".into(), code::FAST, turn.fast));
+    }
+    let mut x = left;
+    for (label, n, on) in chips {
+        x += f.chip(x, f.y, h, &label, Act::Custom(n), on) + f.px(8.0);
+    }
+    f.y += h + f.px(8.0);
+    let send_w = f.measure("Send", Font::Strong) + f.px(20.0);
+    f.field(Field::Composer, RECT { left, top: f.y, right: right - send_w - f.px(8.0), bottom: f.y + h + f.px(4.0) });
     f.chip(right - send_w, f.y + f.px(2.0), h, "Send", Act::Custom(code::SEND), true);
     f.y += h + f.px(16.0);
     f.y = f.y.max(height);

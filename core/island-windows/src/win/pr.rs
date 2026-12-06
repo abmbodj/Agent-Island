@@ -17,6 +17,9 @@ pub mod tag {
 /// Row menu ids for the PR item.
 pub const OPEN: u32 = 5;
 pub const CANCEL: u32 = 6;
+/// "Open pull request into" the n-th base branch the core lists (the default first), up to ten.
+pub const BASE: u32 = 30;
+const BASES: usize = 10;
 pub const VIEW: u32 = 7;
 
 #[derive(Clone)]
@@ -94,24 +97,44 @@ pub fn reply(t: u32, v: Value) {
     }
 }
 
-/// The PR item for a session's row menu, if its branch has one.
-pub fn menu_item(session: &str) -> Option<(u32, String)> {
-    PRS.with_borrow(|p| match p.get(session)? {
-        Pr::Ready(r) => Some((OPEN, format!("Open pull request into {}", r["base"].as_str().unwrap_or("main")))),
-        Pr::Writing(_) => Some((CANCEL, "Cancel pull request".into())),
-        Pr::Done(_) => Some((VIEW, "View pull request".into())),
-        Pr::Failed(_) => Some((OPEN, "Retry pull request".into())),
+/// The branches a ready PR can go into: its default base first, then the others the core found.
+fn bases(r: &Value) -> Vec<String> {
+    let default = r["base"].as_str().unwrap_or("main").to_string();
+    let mut all = vec![default.clone()];
+    all.extend(r["bases"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|b| *b != default).map(str::to_string));
+    all.truncate(BASES);
+    all
+}
+
+/// The PR items for a session's row menu, if its branch has any: one per base branch when ready.
+pub fn menu_items(session: &str) -> Vec<(u32, String)> {
+    PRS.with_borrow(|p| match p.get(session) {
+        Some(Pr::Ready(r)) => bases(r).into_iter().enumerate().map(|(n, b)| (BASE + n as u32, format!("Open pull request into {b}"))).collect(),
+        Some(Pr::Writing(_)) => vec![(CANCEL, "Cancel pull request".into())],
+        Some(Pr::Done(_)) => vec![(VIEW, "View pull request".into())],
+        Some(Pr::Failed(r)) => vec![(OPEN, format!("Retry pull request into {}", r["base"].as_str().unwrap_or("main")))],
+        None => vec![],
     })
+}
+
+/// Whether a row menu id belongs to the PR items.
+pub fn owns(id: u32) -> bool {
+    matches!(id, OPEN | CANCEL | VIEW) || (BASE..BASE + BASES as u32).contains(&id)
 }
 
 pub fn act(id: u32, s: &Session) {
     match id {
-        OPEN => {
+        OPEN | BASE..=u32::MAX => {
             let ready = PRS.with_borrow(|p| match p.get(&s.id) {
                 Some(Pr::Ready(r) | Pr::Failed(r)) => Some(r.clone()),
                 _ => None,
             });
-            let Some(ready) = ready else { return };
+            let Some(mut ready) = ready else { return };
+            // The chosen base stays with the attempt, so Retry goes into the same branch.
+            if id >= BASE {
+                let Some(base) = bases(&ready).into_iter().nth((id - BASE) as usize) else { return };
+                ready["base"] = json!(base);
+            }
             PRS.with_borrow_mut(|p| p.insert(s.id.clone(), Pr::Writing(ready.clone())));
             let req = json!({"op": "prCreate", "cwd": s.cwd, "agent": s.agent, "base": ready["base"], "recap": s.pr_offer.clone().unwrap_or_default()});
             let sid = s.id.clone();
