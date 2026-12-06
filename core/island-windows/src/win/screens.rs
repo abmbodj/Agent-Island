@@ -5,7 +5,6 @@ use super::panel::{self, Act, Field, Frame};
 use super::util::now_ms;
 use crate::lines::Route;
 use crate::model::Key;
-use serde_json::json;
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 /// Conversations and setup arrive in later changes; until then every screen is the list.
@@ -54,7 +53,6 @@ pub fn act(act: Act) {
             unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(panel::field(Field::Search)) };
             return;
         }
-        Act::NewChat => {}
         Act::Page(d) => {
             app::with(|a| a.page = (a.page as isize + d).max(0) as usize);
         }
@@ -143,7 +141,7 @@ pub fn escape() {
     }
 }
 
-/// Enter: open the top search result, send the composer, or submit a typed answer.
+/// Enter: open the top search result, or submit a typed answer.
 pub fn enter() {
     let focus = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
     if focus == panel::field(Field::Search) {
@@ -156,7 +154,7 @@ pub fn enter() {
     }
 }
 
-/// A right-click on a row: rename, archive or open its terminal.
+/// A right-click on a row: archive it or open its terminal.
 pub fn context(act: Act) {
     let Act::Open(id) = act else { return };
     let key = app::with(|a| a.list.entries.iter().chain(&a.list.archived).find(|e| e.id == id).and_then(|e| e.session.clone())).flatten();
@@ -278,10 +276,4 @@ pub fn snapshot(s: crate::model::Snapshot) -> bool {
         panel::relayout();
     }
     new_request
-}
-
-/// Keep the summary for `pause` in sync with the tray.
-pub fn toggle_pause() {
-    let paused = app::with(|a| a.snapshot.paused).unwrap_or(false);
-    super::send(&json!({"type": "pause", "paused": !paused}));
 }
