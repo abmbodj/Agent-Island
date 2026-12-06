@@ -313,6 +313,9 @@ fn answering_in_the_terminal_releases_the_hook_with_no_decision() {
     let (watch, snaps) = (step.clone(), h.snapshots.clone());
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(30));
+        if watch.load(std::sync::atomic::Ordering::SeqCst) == 5 {
+            return;
+        }
         let last = snaps.lock().unwrap().last().cloned().unwrap_or(Value::Null);
         eprintln!("STUCK at step {}; last snapshot: {last}", watch.load(std::sync::atomic::Ordering::SeqCst));
         std::process::exit(101);
