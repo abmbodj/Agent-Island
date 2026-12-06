@@ -4,6 +4,7 @@
 use super::app::{self, App, Conversation, Screen};
 use super::panel::{self, Act, Field, Frame, Look};
 use super::util::{Font, color};
+use crate::ask::{self, Picks};
 use crate::rtf::{self, Entry, View};
 use crate::turn::{AgentOptions, Turn, effort_label};
 use std::collections::HashMap;
@@ -44,6 +45,12 @@ mod code {
     pub const MODEL: u32 = 14;
     pub const EFFORT: u32 = 15;
     pub const FAST: u32 = 16;
+    pub const RETRY: u32 = 17;
+    pub const SIGN_IN: u32 = 18;
+    pub const SUBMIT: u32 = 19;
+    pub const SKIP: u32 = 20;
+    pub const COMMANDS: u32 = 21;
+    /// Option `o` of question `q` is `PICK + q * 16 + o`.
     pub const PICK: u32 = 100;
 }
 
@@ -75,6 +82,13 @@ struct Convo {
     options: HashMap<String, AgentOptions>,
     /// When the menus were last asked for, while the core is still reading them.
     options_at: i64,
+    /// The core no longer knows this chat (it may have ended when the island restarted).
+    disconnected: bool,
+    /// The chat's error as the core last reported it; `error` also holds the panel's own messages, which
+    /// a poll replaces only when the core's error changes.
+    core_error: Option<String>,
+    /// Options picked on the open question card, kept until it's submitted or replaced.
+    picks: Picks,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -178,6 +192,12 @@ pub fn reply(t: u32, generation: u32, v: Value) {
     match t {
         tag::TRANSCRIPT => {
             if with(|c| c.waiting = false).is_some() && v.is_object() {
+                // A transcript always has `rev` (and `error`, null when fine); a bare error means the core
+                // no longer knows the chat.
+                let lost = v.get("rev").is_none() && v["error"].is_string();
+                if with(|c| std::mem::replace(&mut c.disconnected, lost)) != Some(lost) {
+                    panel::relayout();
+                }
                 take(&v);
             }
         }
@@ -235,15 +255,22 @@ fn take(v: &Value) {
         c.rev = v["rev"].as_u64().unwrap_or(c.rev);
         let status = v["status"].as_str().unwrap_or_default().to_string();
         let error = v["error"].as_str().map(str::to_string);
-        if status != c.status || error != c.error {
+        if status != c.status || error != c.core_error {
             changed = true;
         }
         c.status = status;
-        c.error = error;
+        if error != c.core_error {
+            c.error = error.clone();
+            c.core_error = error;
+        }
         if let Some(m) = v["metaRevision"].as_str().filter(|m| *m != c.meta) {
             c.meta = m.to_string();
             c.approval = v.get("approval").filter(|a| !a.is_null()).cloned();
-            c.question = v.get("question").filter(|q| !q.is_null()).cloned();
+            let question = v.get("question").filter(|q| !q.is_null()).cloned();
+            if question != c.question {
+                c.picks.clear();
+            }
+            c.question = question;
             c.plans = v["plans"].as_array().cloned().unwrap_or_default();
             changed = true;
         }
@@ -365,6 +392,27 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatStop", "id": id}), tag::DONE);
             }
         }
+        // Send the last message again, as it was; images aren't kept, as on macOS.
+        code::RETRY => {
+            let agent = app::with(|a| conversation_agent(a)).flatten();
+            let req = with(|c| {
+                let text = c.entries.iter().rev().find(|e| e.kind == "user").map(|e| e.text.clone()).filter(|t| !t.is_empty())?;
+                Some(json!({"op": "chatSend", "id": c.id?, "text": text, "settings": c.turn.settings(&options_of(c, agent.as_deref()))}))
+            })
+            .flatten();
+            match req {
+                Some(req) => call(req, tag::DONE),
+                None => {
+                    with(|c| c.error = Some("Attach the image again and send it as a new message.".into()));
+                }
+            }
+        }
+        // Sign the CLI back in through the browser; the core then resends the turn that failed.
+        code::SIGN_IN => {
+            if let Some(id) = id {
+                call(json!({"op": "chatLogin", "id": id}), tag::DONE);
+            }
+        }
         code::DELETE => {
             // The first press asks; the second deletes the chat and its transcript for good.
             let confirmed = with(|c| std::mem::replace(&mut c.confirm_delete, true)).unwrap_or(false);
@@ -458,14 +506,62 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatPlan", "id": id, "version": version, "action": action, "feedback": feedback}), tag::DONE);
             }
         }
+        // Claude's slash commands, as its CLI last listed them for this folder; a choice starts the message.
+        code::COMMANDS => {
+            let (agent, cwd) = app::with(|a| {
+                let chat = with(|c| c.id).flatten().and_then(|id| a.chats.iter().find(|c| c.id == id).map(|c| (c.agent.clone(), c.cwd.clone())));
+                chat.or_else(|| with(|c| (c.agent.clone(), c.cwd.clone())))
+            })
+            .flatten()
+            .unwrap_or_default();
+            let reply = super::call_now(&json!({"op": "chatCommands", "agent": agent, "cwd": cwd}));
+            let names: Vec<String> = reply["ok"]["commands"].as_array().into_iter().flatten().filter_map(Value::as_str).take(40).map(|c| format!("/{c}")).collect();
+            if names.is_empty() {
+                with(|c| c.error = Some("No slash commands yet. Claude lists them after its first turn in a folder.".into()));
+                return;
+            }
+            let items: Vec<super::tray::Item> = names.iter().enumerate().map(|(n, c)| (n as u32 + 1, c.as_str(), false)).collect();
+            let chosen = super::tray::menu(panel::hwnd(), &items) as usize;
+            if let Some(command) = chosen.checked_sub(1).and_then(|n| names.get(n)) {
+                let field = panel::field(Field::Composer);
+                let rest = super::fields::text(field);
+                super::fields::set_text(field, &format!("{command} {}", rest.trim_start()));
+                unsafe {
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(field);
+                    // The caret goes after the text, ready for the command's arguments.
+                    let end = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW(field);
+                    windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(field, windows_sys::Win32::UI::Controls::EM_SETSEL, end as usize, end as isize);
+                }
+            }
+        }
+        code::SUBMIT | code::SKIP => {
+            // Skip declines the question; the agent carries on without an answer.
+            let answers = with(|c| {
+                let set = c.question.take()?;
+                let out = if n == code::SKIP { Value::Null } else if ask::ready(&set, &c.picks) { ask::answers(&set, &c.picks) } else {
+                    c.question = Some(set);
+                    return None;
+                };
+                c.picks.clear();
+                Some(out)
+            })
+            .flatten();
+            if let (Some(id), Some(answers)) = (id, answers) {
+                let mut req = json!({"op": "chatAnswer", "id": id});
+                if !answers.is_null() {
+                    req["answers"] = answers;
+                }
+                call(req, tag::DONE);
+            }
+        }
         p if p >= code::PICK => {
+            let (q, o) = (((p - code::PICK) / 16) as usize, ((p - code::PICK) % 16) as usize);
             let answer = with(|c| {
-                let q = c.question.as_ref()?;
-                let first = q["questions"].get(0)?;
-                let label = first["options"].get((p - code::PICK) as usize)?["label"].as_str()?.to_string();
-                let question = first["question"].as_str()?.to_string();
+                let set = c.question.clone()?;
+                let answer = ask::pick(&set, &mut c.picks, q, o)?;
                 c.question = None;
-                Some(json!({ question: label }))
+                c.picks.clear();
+                Some(answer)
             })
             .flatten();
             if let (Some(id), Some(answers)) = (id, answer) {
@@ -488,9 +584,64 @@ fn conversation_agent(a: &App) -> Option<String> {
     a.chats.iter().find(|c| c.id == id).map(|c| c.agent.clone())
 }
 
+/// The question card: one single-choice question lists its options to click; more questions, or a
+/// multi-select one, flow their options as chips to pick, then Submit. Skip declines. With `measure`, only
+/// returns the height it takes.
+fn question_card(f: &mut Frame, set: &Value, picks: &Picks, left: i32, right: i32, h: i32, measure: bool) -> i32 {
+    let start = f.y;
+    let immediate = ask::immediate(set);
+    let gap = f.px(6.0);
+    let line = f.px(22.0);
+    let mut y = 0;
+    for (q, item) in set["questions"].as_array().into_iter().flatten().take(4).enumerate() {
+        if !measure {
+            f.y = start + y;
+            f.para(left, right, item["question"].as_str().unwrap_or_default(), Font::Strong, color::INK, 1);
+        }
+        y += line;
+        let options = item["options"].as_array().into_iter().flatten().take(if immediate { 9 } else { 15 });
+        if immediate {
+            for (n, o) in options.enumerate() {
+                let label = o["label"].as_str().unwrap_or_default();
+                if !measure {
+                    let look = Look::Plain { label: format!("{}   {label}", n + 1), font: Font::Body, color: color::INK, fill: Some(color::LIFT_BLOCK), left: true };
+                    f.button(RECT { left, top: start + y, right, bottom: start + y + h }, look, Act::Custom(code::PICK + n as u32), format!("Option {}: {label}", n + 1));
+                }
+                y += h + f.px(4.0);
+            }
+            continue;
+        }
+        let chosen = picks.get(&q).cloned().unwrap_or_default();
+        let mut x = left;
+        for (n, o) in options.enumerate() {
+            let label = o["label"].as_str().unwrap_or_default();
+            let w = f.measure(label, Font::Strong) + f.px(20.0);
+            if x > left && x + w > right {
+                x = left;
+                y += h + gap;
+            }
+            if !measure {
+                f.chip(x, start + y, h, label, Act::Custom(code::PICK + (q * 16 + n) as u32), chosen.contains(&n));
+            }
+            x += w + gap;
+        }
+        y += h + f.px(10.0);
+    }
+    if !measure {
+        let mut x = left;
+        if !immediate {
+            x += f.chip(x, start + y, h, "Submit", Act::Custom(code::SUBMIT), ask::ready(set, picks)) + f.px(8.0);
+        }
+        f.chip(x, start + y, h, "Skip", Act::Custom(code::SKIP), false);
+        f.y = start + y + h + f.px(8.0);
+    }
+    y + h + f.px(8.0)
+}
+
 pub fn layout(app: &App, f: &mut Frame) {
     let snapshot = with(|c| (c.id, c.status.clone(), c.error.clone(), c.approval.clone(), c.question.clone(), c.agent.clone(), c.cwd.clone(), c.confirm_delete, ready_plan(&c.plans)));
     let Some((id, status, error, approval, question, agent, cwd, confirm_delete, plan)) = snapshot else { return };
+    let (disconnected, signed_out) = with(|c| (c.disconnected, c.entries.last().is_some_and(|e| e.status == "signedOut"))).unwrap_or_default();
     // Only Claude chats decide plans here; a plan from another agent continues in its own session.
     let plan = plan.filter(|_| status != "running" && app.chats.iter().any(|c| Some(c.id) == id && c.agent == "claude"));
     let pad = f.px(12.0);
@@ -543,16 +694,29 @@ pub fn layout(app: &App, f: &mut Frame) {
     if error.is_some() {
         below += f.px(22.0);
     }
+    let handoff_open = handoff.is_some();
+    // A banner over the composer says why the chat can't go on, with the one thing that helps.
+    let banner = if disconnected {
+        Some(("Lost connection to this session", "It may have ended when Agent Island restarted. Your earlier messages stay above.", "Back to sessions", Act::Back))
+    } else if status == "failed" && !handoff_open {
+        Some(("This session stopped unexpectedly", "Your last message may not have been received.", "Try again", Act::Custom(code::RETRY)))
+    } else if signed_out && !running {
+        Some(("Signed out", "Sign in through the browser, and the turn that failed is sent again.", "Sign in", Act::Custom(code::SIGN_IN)))
+    } else {
+        None
+    };
+    if banner.is_some() {
+        below += f.px(44.0) + h + f.px(8.0);
+    }
     if plan.is_some() {
         below += h + f.px(30.0);
     }
     if approval.is_some() {
         below += h + f.px(44.0);
     }
-    let options = question.as_ref().and_then(|q| q["questions"].get(0)).and_then(|q| q["options"].as_array()).map_or(0, |o| o.len().min(6));
-    if question.is_some() {
-        below += f.px(30.0) + (h + f.px(4.0)) * options as i32;
-    }
+    let picks = with(|c| c.picks.clone()).unwrap_or_default();
+    let card = question.as_ref().map(|set| question_card(f, set, &picks, left, right, h, true)).unwrap_or(0);
+    below += card;
     let height = f.limit;
     let transcript_bottom = (height - below).max(f.y + f.px(80.0));
     f.field(Field::Transcript, RECT { left, top: f.y, right, bottom: transcript_bottom });
@@ -567,14 +731,8 @@ pub fn layout(app: &App, f: &mut Frame) {
         f.chip(left + w + f.px(8.0), f.y, h, "Allow", Act::Custom(code::ALLOW), true);
         f.y += h + f.px(8.0);
     }
-    if let Some(q) = question.as_ref().and_then(|q| q["questions"].get(0)) {
-        f.para(left, right, q["question"].as_str().unwrap_or_default(), Font::Strong, color::INK, 1);
-        for (n, o) in q["options"].as_array().into_iter().flatten().take(6).enumerate() {
-            let label = o["label"].as_str().unwrap_or_default().to_string();
-            let look = Look::Plain { label: format!("{}   {label}", n + 1), font: Font::Body, color: color::INK, fill: Some(color::LIFT_BLOCK), left: true };
-            f.button(RECT { left, top: f.y, right, bottom: f.y + h }, look, Act::Custom(code::PICK + n as u32), format!("Option {}: {label}", n + 1));
-            f.y += h + f.px(4.0);
-        }
+    if let Some(set) = &question {
+        question_card(f, set, &picks, left, right, h, false);
     }
     if let Some(version) = plan {
         f.para(left, right, &format!("Plan v{version} is ready for review"), Font::Strong, color::AMBER, 1);
@@ -583,6 +741,13 @@ pub fn layout(app: &App, f: &mut Frame) {
         let x = left + w + f.px(8.0);
         let w = f.chip(x, f.y, h, "Revise with message", Act::Custom(code::REVISE), false);
         f.chip(x + w + f.px(8.0), f.y, h, "Implement", Act::Custom(code::IMPLEMENT), true);
+        f.y += h + f.px(8.0);
+    }
+    if let Some((title, detail, label, act)) = banner {
+        f.para(left, right, title, Font::Strong, color::AMBER, 1);
+        f.para(left, right, detail, Font::Small, color::SECONDARY, 1);
+        f.y += f.px(4.0);
+        f.chip(left, f.y, h, label, act, false);
         f.y += h + f.px(8.0);
     }
     if let Some(e) = &error {
@@ -605,6 +770,9 @@ pub fn layout(app: &App, f: &mut Frame) {
     }
     if turn.fast_offered(&o) {
         chips.push(("Fast".into(), code::FAST, turn.fast));
+    }
+    if turn_agent == "claude" {
+        chips.push(("/".into(), code::COMMANDS, false));
     }
     let mut x = left;
     for (label, n, on) in chips {
