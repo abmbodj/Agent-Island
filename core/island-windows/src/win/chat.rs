@@ -153,7 +153,11 @@ pub fn opened() {
     super::fields::set_rtf(panel::field(Field::Transcript), &rtf::transcript(&[], &View::default()), true);
     super::fields::set_text(panel::field(Field::Composer), "");
     panel::relayout();
-    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(panel::field(Field::Composer)) };
+    // A chat continued in a terminal has no composer to type into.
+    let composer = panel::field(Field::Composer);
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(composer) } != 0 {
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(composer) };
+    }
 }
 
 /// The `chatHistory` request that opens a session's transcript.
@@ -695,7 +699,8 @@ pub fn layout(app: &App, f: &mut Frame) {
     let Some((id, status, error, approval, question, agent, cwd, confirm_delete, plan)) = snapshot else { return };
     let (disconnected, signed_out) = with(|c| (c.disconnected, c.entries.last().is_some_and(|e| e.status == "signedOut"))).unwrap_or_default();
     // Only Claude chats decide plans here; a plan from another agent continues in its own session.
-    let plan = plan.filter(|_| status != "running" && app.chats.iter().any(|c| Some(c.id) == id && c.agent == "claude"));
+    // A chat handed to a terminal decides its plans there.
+    let plan = plan.filter(|_| status != "running" && app.chats.iter().any(|c| Some(c.id) == id && c.agent == "claude" && c.handoff.is_none()));
     let pad = f.px(12.0);
     let (left, right) = (pad, f.width - pad);
     let h = f.px(28.0);
@@ -727,9 +732,12 @@ pub fn layout(app: &App, f: &mut Frame) {
             let w = f.chip(x, top, h, "Cancel opening", Act::Custom(code::HANDOFF_CANCEL), false);
             title_right -= w + f.px(8.0);
         }
-        None if !running && chat.is_some_and(|c| c.session_id.is_some()) && matches!(app.screen, Screen::Chat(Conversation::Saved(_))) => {
-            let x = title_right - f.measure("Open in Terminal", Font::Strong) - f.px(20.0);
-            let w = f.chip(x, top, h, "Open in Terminal", Act::Custom(code::HANDOFF), false);
+        // Offered while a turn runs too: the handoff then waits for the turn, as on macOS. Once a chat
+        // has opened in a terminal it can be continued there again.
+        state @ (Some("opened") | None) if chat.is_some_and(|c| c.session_id.is_some()) && matches!(app.screen, Screen::Chat(Conversation::Saved(_))) => {
+            let label = if state.is_some() { "Continue in Terminal" } else { "Open in Terminal" };
+            let x = title_right - f.measure(label, Font::Strong) - f.px(20.0);
+            let w = f.chip(x, top, h, label, Act::Custom(code::HANDOFF), false);
             title_right -= w + f.px(8.0);
         }
         _ => {}
@@ -788,13 +796,13 @@ pub fn layout(app: &App, f: &mut Frame) {
         Some(("Lost connection to this session", "It may have ended when Agent Island restarted. Your earlier messages stay above.", "Back to sessions", Act::Back))
     } else if status == "failed" && !handoff_open {
         Some(("This session stopped unexpectedly", "Your last message may not have been received.", "Try again", Act::Custom(code::RETRY)))
-    } else if signed_out && !running {
+    } else if signed_out && !running && !handoff_open {
         Some(("Signed out", "Sign in through the browser, and the turn that failed is sent again.", "Sign in", Act::Custom(code::SIGN_IN)))
     } else {
         None
     };
     if banner.is_some() {
-        below += f.px(44.0) + h + f.px(8.0);
+        below += f.line(Font::Strong) + f.line(Font::Small) + f.px(4.0) + h + f.px(8.0);
     }
     let (queued, queue_paused, can_steer) = with(|c| (c.queued.clone(), c.queue_paused, c.can_steer)).unwrap_or_default();
     let queued: Vec<Value> = queued.into_iter().take(3).collect();
@@ -802,10 +810,10 @@ pub fn layout(app: &App, f: &mut Frame) {
         below += f.px(22.0) + (h + f.px(4.0)) * queued.len() as i32 + f.px(4.0);
     }
     if plan.is_some() {
-        below += h + f.px(30.0);
+        below += f.line(Font::Strong) + f.px(4.0) + h + f.px(8.0);
     }
     if approval.is_some() {
-        below += h + f.px(44.0);
+        below += f.line(Font::Strong) + f.line(Font::Mono) + f.px(4.0) + h + f.px(8.0);
     }
     let picks = with(|c| c.picks.clone()).unwrap_or_default();
     let card = question.as_ref().map(|set| question_card(f, set, &picks, left, right, h, true)).unwrap_or(0);
@@ -876,6 +884,12 @@ pub fn layout(app: &App, f: &mut Frame) {
             f.y += h + f.px(4.0);
         }
         f.y += f.px(4.0);
+    }
+    // A chat continued in a terminal takes its messages there, as on macOS.
+    if handoff.as_deref() == Some("opened") {
+        f.para(left, right, "Continued in Terminal. Use Continue in Terminal to open it again.", Font::Small, color::SECONDARY, 2);
+        f.y = f.y.max(height);
+        return;
     }
     let (mut x, gap) = (left, f.px(8.0));
     for (label, n, on) in chips {
