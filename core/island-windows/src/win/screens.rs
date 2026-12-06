@@ -11,8 +11,7 @@ pub fn layout(app: &App, f: &mut Frame) {
     match &app.screen {
         Screen::List => super::list::layout(app, f),
         Screen::Chat(_) | Screen::Compose => super::chat::layout(app, f),
-        // First-run setup arrives in a later change.
-        Screen::Setup => super::list::layout(app, f),
+        Screen::Setup => super::setup::layout(app, f),
     }
 }
 
@@ -104,7 +103,12 @@ pub fn act(act: Act) {
             return;
         }
         Act::ReadPlan(id) => super::chat::read_plan(id),
-        Act::Custom(n) => super::chat::custom(n),
+        Act::Custom(n) => {
+            let setup = app::with(|a| a.screen == Screen::Setup).unwrap_or(false);
+            if !(setup && super::setup::custom(n)) {
+                super::chat::custom(n);
+            }
+        }
     }
     panel::relayout();
 }

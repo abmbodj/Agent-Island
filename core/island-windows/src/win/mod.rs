@@ -15,6 +15,7 @@ pub mod panel;
 pub mod rename;
 pub mod screens;
 pub mod settings;
+pub mod setup;
 pub mod sound;
 pub mod tray;
 pub mod util;
@@ -67,6 +68,11 @@ pub fn call(req: Value, tag: u32) {
         let reply = core().map_or(Value::Null, |c| c.call(&req));
         post(WM_REPLY, tag as usize, Box::new(reply));
     });
+}
+
+/// A core call that blocks; only for setup's plan and apply, which the user waits on anyway.
+pub fn call_now(req: &Value) -> Value {
+    core().map_or(Value::Null, |c| c.call(req))
 }
 
 fn post<T>(msg: u32, wparam: usize, payload: Box<T>) {
@@ -133,22 +139,50 @@ mod menu_id {
     pub const OPEN: u32 = 1;
     pub const PAUSE: u32 = 2;
     pub const LOGIN: u32 = 3;
+    pub const AUTO_OPEN: u32 = 4;
+    pub const CHIME_REQUEST: u32 = 5;
+    pub const CHIME_DONE: u32 = 6;
+    pub const SETUP: u32 = 7;
+    pub const REMOVE: u32 = 8;
     pub const QUIT: u32 = 9;
 }
+
+/// The macOS settings window's switches, as checkable tray items under the same setting names.
+const SWITCHES: [(u32, &str, &str); 3] = [
+    (menu_id::AUTO_OPEN, "autoExpand", "Open for new requests"),
+    (menu_id::CHIME_REQUEST, "chimeNeedsInput", "Sound for new requests"),
+    (menu_id::CHIME_DONE, "chimeFinished", "Sound when a session finishes"),
+];
 
 fn tray_menu(hwnd: HWND) {
     let paused = app::with(|a| a.snapshot.paused).unwrap_or(false);
     let login = settings::launches_at_login();
-    let chosen = tray::menu(hwnd, &[
+    let mut items: Vec<tray::Item> = vec![
         (menu_id::OPEN, "Open Agent Island", false),
         (0, "", false),
         (menu_id::PAUSE, "Pause monitoring", paused),
         (menu_id::LOGIN, "Launch at login", login),
+    ];
+    items.extend(SWITCHES.iter().map(|(id, name, label)| (*id, *label, settings::flag(name, true))));
+    items.extend([
+        (0, "", false),
+        (menu_id::SETUP, "Set Up Agent Island\u{2026}", false),
+        (menu_id::REMOVE, "Remove Integrations\u{2026}", false),
         (0, "", false),
         (menu_id::QUIT, "Quit Agent Island", false),
     ]);
+    let chosen = tray::menu(hwnd, &items);
+    if let Some((_, name, _)) = SWITCHES.iter().find(|(id, ..)| *id == chosen) {
+        settings::set_flag(name, !settings::flag(name, true));
+        return;
+    }
     match chosen {
         menu_id::OPEN => summon(),
+        menu_id::SETUP => {
+            settings::set_flag("setupDone", false);
+            summon();
+        }
+        menu_id::REMOVE => setup::remove(hwnd),
         menu_id::PAUSE => send(&serde_json::json!({"type": "pause", "paused": !paused})),
         menu_id::LOGIN => {
             settings::set_launch_at_login(!login);
@@ -158,8 +192,16 @@ fn tray_menu(hwnd: HWND) {
     }
 }
 
-/// Open the panel from the hotkey, the tray or a second launch.
+/// Open the panel from the hotkey, the tray or a second launch; first-run setup comes first, once.
 fn summon() {
+    if !settings::flag("setupDone", false) {
+        if setup::load() {
+            app::with(|a| a.screen = app::Screen::Setup);
+        } else {
+            // Nothing to add (already set up, or no agent installed): don't ask again.
+            settings::set_flag("setupDone", true);
+        }
+    }
     panel::show(true);
 }
 
@@ -215,7 +257,13 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         tray::CALLBACK => {
             // Version 4: the event is in the low word of lParam.
             match (lparam as u32) & 0xFFFF {
-                WM_LBUTTONUP => panel::toggle(),
+                WM_LBUTTONUP => {
+                    if settings::flag("setupDone", false) {
+                        panel::toggle();
+                    } else {
+                        summon();
+                    }
+                }
                 NIN_SELECT_KEY => summon(),
                 WM_CONTEXTMENU => tray_menu(hwnd),
                 _ => {}
@@ -286,6 +334,8 @@ pub fn run() {
         let text = wide(format!("Agent Island couldn't start: {e}"));
         unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), wide("Agent Island").as_ptr(), MB_ICONERROR) };
         unsafe { DestroyWindow(hwnd) };
+    } else if !settings::flag("setupDone", false) {
+        summon();
     }
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
