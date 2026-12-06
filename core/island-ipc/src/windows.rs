@@ -228,6 +228,8 @@ mod tests {
         let listener = Listener::bind(&path).unwrap();
         let client = Stream::connect(&path).unwrap();
         let (server, _) = listener.accept().unwrap();
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
         (server, client)
     }
 
