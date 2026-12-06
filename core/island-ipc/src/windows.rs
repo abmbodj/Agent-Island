@@ -2,7 +2,7 @@
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::Networking::WinSock as ws;
@@ -24,12 +24,15 @@ impl Drop for Socket {
     }
 }
 
-fn startup() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
+/// Winsock starts once per process. It fails without `SystemRoot` in the environment, and that error is
+/// kept so every later call reports it instead of a confusing "not initialized".
+fn startup() -> io::Result<()> {
+    static RESULT: OnceLock<i32> = OnceLock::new();
+    let code = *RESULT.get_or_init(|| {
         let mut data = unsafe { std::mem::zeroed() };
-        unsafe { ws::WSAStartup(0x202, &mut data) };
+        unsafe { ws::WSAStartup(0x202, &mut data) }
     });
+    if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) }
 }
 
 fn last_error() -> io::Error {
@@ -42,8 +45,11 @@ fn check(result: i32) -> io::Result<()> {
 
 /// A socket that child processes can't inherit (Rust's `Command` spawns with inheritable handles on).
 fn socket() -> io::Result<Socket> {
-    startup();
-    let s = unsafe { ws::WSASocketW(AF_UNIX as i32, ws::SOCK_STREAM, 0, std::ptr::null(), 0, ws::WSA_FLAG_NO_HANDLE_INHERIT) };
+    startup()?;
+    // Overlapped, as `socket()` would make it: a handle opened for synchronous I/O runs one call at a time,
+    // so a write would wait behind a read pending on another thread, and read timeouts would never fire.
+    let flags = ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT;
+    let s = unsafe { ws::WSASocketW(AF_UNIX as i32, ws::SOCK_STREAM, 0, std::ptr::null(), 0, flags) };
     if s == ws::INVALID_SOCKET { Err(last_error()) } else { Ok(Socket(s)) }
 }
 
@@ -203,6 +209,54 @@ mod tests {
         server.join().unwrap();
         assert_eq!(reply, "HELLO\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run `f` on its own thread; fail, rather than hang, if it takes longer than `secs`.
+    fn within<T: Send + 'static>(secs: u64, what: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_else(|_| panic!("{what}: still blocked after {secs} s"))
+    }
+
+    fn pair(name: &str) -> (Stream, Stream) {
+        let dir = std::env::temp_dir().join(format!("island-ipc-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = Listener::bind(&path).unwrap();
+        let client = Stream::connect(&path).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
+        (server, client)
+    }
+
+    #[test]
+    fn a_read_timeout_ends_a_blocked_read() {
+        let (_server, client) = pair("timeout");
+        client.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let err = within(5, "read with a 200 ms timeout", move || (&client).read(&mut [0u8; 8]).map(|_| ()).unwrap_err());
+        assert!(matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{err:?}");
+    }
+
+    #[test]
+    fn a_write_goes_through_while_another_thread_waits_to_read() {
+        let (server, client) = pair("duplex");
+        let reader = server.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let _ = (&reader).read(&mut [0u8; 8]);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        within(5, "write while a read is pending", move || {
+            (&server).write_all(b"hi\n").unwrap();
+            server
+        });
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line).unwrap();
+        assert_eq!(line, "hi\n");
     }
 
     #[test]
