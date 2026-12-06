@@ -53,6 +53,9 @@ mod code {
     pub const ULTRACODE: u32 = 22;
     pub const IMAGE: u32 = 23;
     pub const IMAGES_CLEAR: u32 = 24;
+    /// Queued message `n`: send it now (`STEER + n`) or take it out (`UNQUEUE + n`).
+    pub const STEER: u32 = 40;
+    pub const UNQUEUE: u32 = 50;
     /// Option `o` of question `q` is `PICK + q * 16 + o`.
     pub const PICK: u32 = 100;
 }
@@ -90,10 +93,16 @@ struct Convo {
     /// The chat's error as the core last reported it; `error` also holds the panel's own messages, which
     /// a poll replaces only when the core's error changes.
     core_error: Option<String>,
+    /// The core's last error from steering a queued message, tracked the same way.
+    core_steer: Option<String>,
     /// Options picked on the open question card, kept until it's submitted or replaced.
     picks: Picks,
     /// Images for the next message (Claude only), as the core takes them.
     images: Vec<Value>,
+    /// Messages sent while a turn runs, waiting for it to finish; one can be sent into the turn now.
+    queued: Vec<Value>,
+    queue_paused: bool,
+    can_steer: bool,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -277,6 +286,19 @@ fn take(v: &Value) {
             }
             c.question = question;
             c.plans = v["plans"].as_array().cloned().unwrap_or_default();
+            c.queued = v["queuedMessages"].as_array().cloned().unwrap_or_default();
+            c.queue_paused = v["queuePaused"] == true;
+            c.can_steer = v["canSteer"] == true;
+            // A new steer error shows; once the core clears it, it goes too, unless something replaced it.
+            let steer = v["steerError"].as_str().filter(|e| !e.is_empty()).map(str::to_string);
+            if steer != c.core_steer {
+                if steer.is_some() {
+                    c.error = steer.clone();
+                } else if c.error == c.core_steer {
+                    c.error = None;
+                }
+                c.core_steer = steer;
+            }
             changed = true;
         }
         if changed && c.view.earlier == 0 && c.entries.len() > 400 {
@@ -361,7 +383,7 @@ pub fn send() {
     let composing = app::with(|a| a.screen == Screen::Compose).unwrap_or(false);
     let agent = app::with(|a| conversation_agent(a)).flatten();
     let req = with(|c| match c.id {
-        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text, "images": std::mem::take(&mut c.images), "settings": c.turn.settings(&options_of(c, agent.as_deref()))}), tag::DONE)),
+        Some(id) => Some((json!({"op": "chatSubmit", "id": id, "text": text, "images": std::mem::take(&mut c.images), "settings": c.turn.settings(&options_of(c, agent.as_deref()))}), tag::DONE)),
         None if composing && !c.starting => {
             c.starting = true;
             Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "images": std::mem::take(&mut c.images), "settings": c.turn.settings(&options_of(c, None))}), tag::START))
@@ -372,6 +394,7 @@ pub fn send() {
     if let Some((req, t)) = req {
         super::fields::set_text(panel::field(Field::Composer), "");
         with(|c| c.error = None);
+        with(|c| c.core_error = None);
         call(req, t);
     }
 }
@@ -406,7 +429,10 @@ pub fn custom(n: u32) {
             })
             .flatten();
             match req {
-                Some(req) => call(req, tag::DONE),
+                Some(req) => {
+                    with(|c| (c.error, c.core_error) = (None, None));
+                    call(req, tag::DONE)
+                }
                 None => {
                     with(|c| c.error = Some("Attach the image again and send it as a new message.".into()));
                 }
@@ -509,7 +535,7 @@ pub fn custom(n: u32) {
                 if n == code::REVISE {
                     super::fields::set_text(composer, "");
                 }
-                with(|c| c.error = None);
+                with(|c| (c.error, c.core_error) = (None, None));
                 call(json!({"op": "chatPlan", "id": id, "version": version, "action": action, "feedback": feedback}), tag::DONE);
             }
         }
@@ -552,6 +578,13 @@ pub fn custom(n: u32) {
         }
         code::IMAGES_CLEAR => {
             with(|c| c.images.clear());
+        }
+        q if (code::STEER..code::UNQUEUE + 10).contains(&q) => {
+            let (op, n) = if q >= code::UNQUEUE { ("chatQueueRemove", q - code::UNQUEUE) } else { ("chatQueueSend", q - code::STEER) };
+            let message = with(|c| c.queued.get(n as usize).and_then(|m| m["id"].as_u64())).flatten();
+            if let (Some(id), Some(message)) = (id, message) {
+                call(json!({"op": op, "id": id, "messageId": message}), tag::DONE);
+            }
         }
         code::SUBMIT | code::SKIP => {
             // Skip declines the question; the agent carries on without an answer.
@@ -763,6 +796,11 @@ pub fn layout(app: &App, f: &mut Frame) {
     if banner.is_some() {
         below += f.px(44.0) + h + f.px(8.0);
     }
+    let (queued, queue_paused, can_steer) = with(|c| (c.queued.clone(), c.queue_paused, c.can_steer)).unwrap_or_default();
+    let queued: Vec<Value> = queued.into_iter().take(3).collect();
+    if !queued.is_empty() {
+        below += f.px(22.0) + (h + f.px(4.0)) * queued.len() as i32 + f.px(4.0);
+    }
     if plan.is_some() {
         below += h + f.px(30.0);
     }
@@ -814,6 +852,30 @@ pub fn layout(app: &App, f: &mut Frame) {
         let folder = crate::model::tilde(&cwd, &home());
         f.chip(left + w + f.px(8.0), f.y, h, &folder, Act::Custom(code::FOLDER), false);
         f.y += h + f.px(8.0);
+    }
+    // Messages sent during the turn wait here; Send now hands one to the running turn when it can take it.
+    if !queued.is_empty() {
+        let title = if running && !queue_paused { "Queued messages" } else { "Queued messages paused" };
+        f.para(left, right, title, Font::Small, color::MUTED, 1);
+        for (n, m) in queued.iter().enumerate() {
+            let sending = m["sending"] == true;
+            let remove_w = f.measure("\u{d7}", Font::Strong) + f.px(20.0);
+            let send_label = if sending { "Sending\u{2026}" } else { "Send now" };
+            let send_w = f.measure(send_label, Font::Strong) + f.px(20.0);
+            let x = right - remove_w;
+            f.chip(x, f.y, h, "\u{d7}", Act::Custom(code::UNQUEUE + n as u32), false);
+            if !sending && (!running || can_steer) {
+                f.chip(x - send_w - f.px(6.0), f.y, h, send_label, Act::Custom(code::STEER + n as u32), false);
+            } else {
+                f.text(RECT { left: x - send_w - f.px(6.0), top: f.y, right: x - f.px(6.0), bottom: f.y + h }, send_label, Font::Small, color::MUTED, DT_VCENTER | DT_SINGLELINE | DT_CENTER);
+            }
+            let images = m["imageCount"].as_u64().unwrap_or(0);
+            let preview = m["preview"].as_str().unwrap_or_default().replace('\n', " ");
+            let preview = if images > 0 { format!("{preview}  ({images} image{})", if images == 1 { "" } else { "s" }) } else { preview };
+            f.text(RECT { left, top: f.y, right: x - send_w - f.px(12.0), bottom: f.y + h }, preview, Font::Body, color::SECONDARY, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            f.y += h + f.px(4.0);
+        }
+        f.y += f.px(4.0);
     }
     let (mut x, gap) = (left, f.px(8.0));
     for (label, n, on) in chips {
