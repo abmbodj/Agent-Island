@@ -36,6 +36,7 @@ mod code {
     pub const REJECT: u32 = 10;
     pub const HANDOFF: u32 = 11;
     pub const HANDOFF_CANCEL: u32 = 12;
+    pub const MODE: u32 = 13;
     pub const PICK: u32 = 100;
 }
 
@@ -61,6 +62,8 @@ struct Convo {
     picking: bool,
     /// Delete was pressed once; the second press deletes.
     confirm_delete: bool,
+    /// The permission mode (Claude) or sandbox (Codex) for the next turn; empty is the agent's default.
+    mode: String,
     /// Bumped each time the screen opens or closes; a reply made for an earlier one is dropped.
     generation: u32,
 }
@@ -268,6 +271,19 @@ pub fn link(target: &str) {
 
 pub fn edited(_text: &str) {}
 
+/// The modes offered per agent, as the macOS fallback lists them; the first is the agent's default.
+fn modes(agent: &str) -> &'static [(&'static str, &'static str)] {
+    match agent {
+        "codex" => &[("", "Workspace write"), ("read-only", "Read-only"), ("danger-full-access", "Full access")],
+        _ => &[("", "Default"), ("plan", "Plan"), ("acceptEdits", "Accept edits"), ("auto", "Auto"), ("bypassPermissions", "Bypass permissions")],
+    }
+}
+
+/// A turn's settings: the chosen mode, or none for the agent's own default.
+fn settings(mode: &str) -> Value {
+    if mode.is_empty() { Value::Null } else { json!({"mode": mode}) }
+}
+
 /// Send the composer: start a chat, or add a turn to the open one.
 pub fn send() {
     let text = super::fields::text(panel::field(Field::Composer)).trim().to_string();
@@ -277,10 +293,10 @@ pub fn send() {
     // Only the new-chat screen starts a chat; a history waiting for its id sends nothing yet.
     let composing = app::with(|a| a.screen == Screen::Compose).unwrap_or(false);
     let req = with(|c| match c.id {
-        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text}), tag::DONE)),
+        Some(id) => Some((json!({"op": "chatSend", "id": id, "text": text, "settings": settings(&c.mode)}), tag::DONE)),
         None if composing && !c.starting => {
             c.starting = true;
-            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text}), tag::START))
+            Some((json!({"op": "chatStart", "agent": c.agent, "cwd": c.cwd, "text": text, "settings": settings(&c.mode)}), tag::START))
         }
         None => None,
     })
@@ -329,9 +345,19 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatPermission", "id": id, "requestId": request, "allow": n == code::ALLOW}), tag::DONE);
             }
         }
+        code::MODE => {
+            let agent = app::with(|a| conversation_agent(a)).flatten();
+            with(|c| {
+                let list = modes(agent.as_deref().unwrap_or(&c.agent));
+                let at = list.iter().position(|(id, _)| *id == c.mode).unwrap_or(0);
+                c.mode = list[(at + 1) % list.len()].0.to_string();
+            });
+        }
         code::AGENT => {
             let agent = with(|c| {
                 c.agent = if c.agent == "claude" { "codex".into() } else { "claude".into() };
+                // Modes differ per agent; start the new one on its default.
+                c.mode.clear();
                 c.agent.clone()
             });
             if let Some(a) = agent {
@@ -408,6 +434,12 @@ pub fn custom(n: u32) {
 fn ready_plan(plans: &[Value]) -> Option<u64> {
     let latest = plans.iter().rev().find(|p| p["status"] != "unavailable")?;
     (latest["status"] == "ready").then(|| latest["version"].as_u64()).flatten()
+}
+
+/// The open chat's agent, if it has started.
+fn conversation_agent(a: &App) -> Option<String> {
+    let id = with(|c| c.id).flatten()?;
+    a.chats.iter().find(|c| c.id == id).map(|c| c.agent.clone())
 }
 
 pub fn layout(app: &App, f: &mut Frame) {
@@ -518,7 +550,12 @@ pub fn layout(app: &App, f: &mut Frame) {
         f.y += h + f.px(8.0);
     }
     let send_w = f.measure("Send", Font::Strong) + f.px(20.0);
-    f.field(Field::Composer, RECT { left, top: f.y, right: right - send_w - f.px(8.0), bottom: f.y + h + f.px(4.0) });
+    // The mode for the next turn sits before the message box; a click moves to the next one.
+    let mode = with(|c| c.mode.clone()).unwrap_or_default();
+    let turn_agent = conversation_agent(app).unwrap_or_else(|| agent.clone());
+    let mode_name = modes(&turn_agent).iter().find(|(id, _)| *id == mode).map_or("Default", |(_, n)| n);
+    let mode_w = f.chip(left, f.y + f.px(2.0), h, mode_name, Act::Custom(code::MODE), false);
+    f.field(Field::Composer, RECT { left: left + mode_w + f.px(8.0), top: f.y, right: right - send_w - f.px(8.0), bottom: f.y + h + f.px(4.0) });
     f.chip(right - send_w, f.y + f.px(2.0), h, "Send", Act::Custom(code::SEND), true);
     f.y += h + f.px(16.0);
     f.y = f.y.max(height);
