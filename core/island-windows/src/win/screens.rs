@@ -113,6 +113,11 @@ pub fn act(act: Act) {
             return;
         }
         Act::ReadPlan(id) => super::chat::read_plan(id),
+        Act::Usage => {
+            super::footer::toggle();
+            app::with(|a| a.codex_usage_at = 0);
+            read_codex_usage();
+        }
         Act::Custom(n) => {
             let setup = app::with(|a| a.screen == Screen::Setup).unwrap_or(false);
             if !(setup && super::setup::custom(n)) {
@@ -226,12 +231,13 @@ pub fn context(act: Act) {
     }
 }
 
-/// While the list is open, Codex usage is read live once a minute, as on macOS: each read runs a
-/// throwaway `codex app-server` for about a second, so it never runs with the panel closed.
+/// While the list is open with usage shown, Codex usage is read live once a minute, as on macOS: each read
+/// runs a throwaway `codex app-server` for about a second, so it never runs with the panel closed or the
+/// meters folded away.
 fn read_codex_usage() {
     let due = app::with(|a| {
         let now = now_ms();
-        let due = a.screen == Screen::List && now - a.codex_usage_at >= 60_000;
+        let due = a.screen == Screen::List && now - a.codex_usage_at >= 60_000 && super::footer::shown();
         if due {
             a.codex_usage_at = now;
         }
@@ -283,12 +289,16 @@ pub fn timer(id: usize) {
     }
 }
 
-/// Digits pick options on the card; Ctrl+F searches.
+/// Digits pick options on the card; Ctrl+F searches; Ctrl+U shows or hides usage.
 pub fn key(vk: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
     let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     if ctrl && vk == 'F' as u32 {
         act(Act::Search);
+        return true;
+    }
+    if ctrl && vk == 'U' as u32 && app::with(|a| a.screen == Screen::List).unwrap_or(false) {
+        act(Act::Usage);
         return true;
     }
     if !(('1' as u32)..=('9' as u32)).contains(&vk) || ctrl {

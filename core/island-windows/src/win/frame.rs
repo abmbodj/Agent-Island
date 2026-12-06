@@ -28,6 +28,8 @@ pub enum Act {
     Card(isize),
     AnswerIn(Key),
     ReadPlan(u64),
+    /// Show or fold away the usage meters.
+    Usage,
     Custom(u32),
 }
 
