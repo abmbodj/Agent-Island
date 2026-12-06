@@ -69,11 +69,6 @@ pub fn call(req: Value, tag: u32) {
     });
 }
 
-/// A core call that blocks; only for quick reads.
-pub fn call_now(req: &Value) -> Value {
-    core().map_or(Value::Null, |c| c.call(req))
-}
-
 fn post<T>(msg: u32, wparam: usize, payload: Box<T>) {
     let raw = Box::into_raw(payload);
     if unsafe { PostMessageW(host(), msg, wparam, raw as LPARAM) } == 0 {
