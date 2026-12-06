@@ -192,7 +192,7 @@ pub fn enter() {
     }
 }
 
-/// A right-click on a row: rename, archive or open its terminal.
+/// A right-click on a row: rename, archive, open its terminal, or open a pull request for its branch.
 pub fn context(act: Act) {
     let Act::Open(id) = act else { return };
     let key = app::with(|a| a.list.entries.iter().chain(&a.list.archived).find(|e| e.id == id).and_then(|e| e.session.clone())).flatten();
@@ -204,6 +204,11 @@ pub fn context(act: Act) {
     if has_subagents {
         items.push((4, if open { "Hide subagents" } else { "Show subagents" }, false));
     }
+    let pr = super::pr::menu_item(&key.id);
+    if let Some((id, label)) = &pr {
+        items.push((0, "", false));
+        items.push((*id, label.as_str(), false));
+    }
     match super::tray::menu(panel::hwnd(), &items) {
         1 => jump(&key),
         2 => super::rename::ask(&key),
@@ -212,6 +217,11 @@ pub fn context(act: Act) {
             panel::relayout();
         }
         4 => self::act(Act::Subagents(key)),
+        n @ (super::pr::OPEN | super::pr::CANCEL | super::pr::VIEW) => {
+            if let Some(s) = app::with(|a| a.snapshot.session(&key).cloned()).flatten() {
+                super::pr::act(n, &s);
+            }
+        }
         _ => {}
     }
 }

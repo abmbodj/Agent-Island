@@ -58,7 +58,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 ### Footer, PR and setup
 
 - [ ] **Usage footer (Claude and Codex limits, credits, reset times, eye toggle, visible-only refresh).** Limits, reset times and credits from the snapshot, worded as on macOS. Codex usage is read live once a minute while the list is open, and never while it's closed. Status: partial. There is no eye toggle to hide the footer.
-- [ ] **Open PR (ready, base menu, undo, cancel, retry, open in browser).** Status: planned.
+- [ ] **Open PR (ready, base menu, undo, cancel, retry, open in browser).** When the panel opens, the core checks each finished or idle session's branch (`prReady`, on a worker thread). A ready branch gets **Open pull request into main** (its default base) in the row's right-click menu; while it's written the item cancels it, then it opens the PR in the browser and becomes **View pull request**. A failure says why and offers Retry. Status: partial. There is no base-branch menu and no undo window, since a menu choice is already deliberate. Unverified on Windows.
 - [x] **Setup and uninstall with diffs and backups.** First run opens the panel on Set Up, listing each change with its file and added lines; Set Up Agent Island… in the tray menu runs it again. Remove Integrations… lists the files and, once you confirm, takes out only Agent Island's entries. Every change is backed up by the core as on macOS. Status: done, with one gap: the "Restore backup" choice for a file edited after setup isn't offered (the surgical removal still runs). Unverified on Windows.
 
 ### System integration
