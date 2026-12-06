@@ -18,6 +18,8 @@ pub mod tag {
     pub const START: u32 = 3;
     pub const HISTORY: u32 = 4;
     pub const DONE: u32 = 5;
+    /// A live Codex usage read; the core folds the result into the next snapshot.
+    pub const USAGE: u32 = 6;
 }
 
 /// `Act::Custom` codes for this screen.

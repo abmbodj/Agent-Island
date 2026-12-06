@@ -57,7 +57,7 @@ Status: **done** means built and checked by Windows CI, **partial** means built 
 
 ### Footer, PR and setup
 
-- [ ] **Usage footer (Claude and Codex limits, credits, reset times, eye toggle, visible-only refresh).** Limits, reset times and credits from the snapshot, worded as on macOS. Status: partial. There is no eye toggle, and the live Codex usage read (`codexUsage`) isn't requested while the panel is open.
+- [ ] **Usage footer (Claude and Codex limits, credits, reset times, eye toggle, visible-only refresh).** Limits, reset times and credits from the snapshot, worded as on macOS. Codex usage is read live once a minute while the list is open, and never while it's closed. Status: partial. There is no eye toggle to hide the footer.
 - [ ] **Open PR (ready, base menu, undo, cancel, retry, open in browser).** Status: planned.
 - [x] **Setup and uninstall with diffs and backups.** First run opens the panel on Set Up, listing each change with its file and added lines; Set Up Agent Island… in the tray menu runs it again. Remove Integrations… lists the files and, once you confirm, takes out only Agent Island's entries. Every change is backed up by the core as on macOS. Status: done, with one gap: the "Restore backup" choice for a file edited after setup isn't offered (the surgical removal still runs). Unverified on Windows.
 

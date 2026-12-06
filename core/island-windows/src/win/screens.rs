@@ -195,6 +195,23 @@ pub fn context(act: Act) {
     }
 }
 
+/// While the list is open, Codex usage is read live once a minute, as on macOS: each read runs a
+/// throwaway `codex app-server` for about a second, so it never runs with the panel closed.
+fn read_codex_usage() {
+    let due = app::with(|a| {
+        let now = now_ms();
+        let due = a.screen == Screen::List && now - a.codex_usage_at >= 60_000;
+        if due {
+            a.codex_usage_at = now;
+        }
+        due
+    })
+    .unwrap_or(false);
+    if due {
+        super::call(serde_json::json!({"op": "codexUsage"}), super::chat::tag::USAGE);
+    }
+}
+
 pub fn timer(id: usize) {
     match id {
         panel::TIMER_FAST => {
@@ -208,6 +225,7 @@ pub fn timer(id: usize) {
         }
         panel::TIMER_TICK => {
             super::poll_chats();
+            read_codex_usage();
             panel::relayout();
         }
         panel::TIMER_TRANSCRIPT => super::chat::poll(),
