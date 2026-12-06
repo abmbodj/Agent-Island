@@ -50,6 +50,7 @@ mod code {
     pub const SUBMIT: u32 = 19;
     pub const SKIP: u32 = 20;
     pub const COMMANDS: u32 = 21;
+    pub const ULTRACODE: u32 = 22;
     /// Option `o` of question `q` is `PICK + q * 16 + o`.
     pub const PICK: u32 = 100;
 }
@@ -429,7 +430,7 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatPermission", "id": id, "requestId": request, "allow": n == code::ALLOW}), tag::DONE);
             }
         }
-        code::MODE | code::MODEL | code::EFFORT | code::FAST => {
+        code::MODE | code::MODEL | code::EFFORT | code::FAST | code::ULTRACODE => {
             let agent = app::with(|a| conversation_agent(a)).flatten();
             with(|c| {
                 let o = options_of(c, agent.as_deref());
@@ -443,7 +444,8 @@ pub fn custom(n: u32) {
                     }
                     code::MODEL => t.next_model(&o),
                     code::EFFORT => t.next_effort(&o),
-                    _ => t.fast = !t.fast && t.fast_offered(&o),
+                    code::FAST => t.fast = !t.fast && t.fast_offered(&o),
+                    _ => t.ultracode = !t.ultracode && t.ultracode_offered(&o),
                 }
             });
         }
@@ -686,7 +688,37 @@ pub fn layout(app: &App, f: &mut Frame) {
     f.y = top + h + f.px(8.0);
 
     // Everything below the transcript, measured first so the transcript takes the rest.
-    let mut below = h + f.px(20.0) + h + f.px(8.0);
+    // The next turn's choices sit above the message box; a click on one moves to its next value.
+    let turn_agent = conversation_agent(app).unwrap_or_else(|| agent.clone());
+    let (turn, o) = with(|c| (c.turn.clone(), options_of(c, Some(&turn_agent)))).unwrap_or_default();
+    let mode_name = modes(&turn_agent).iter().find(|(id, _)| *id == turn.mode).map_or("Default", |(_, n)| n).to_string();
+    let mut chips = vec![(mode_name, code::MODE, false), (turn.model_label(&o), code::MODEL, false)];
+    if !turn.efforts(&o).is_empty() {
+        chips.push((effort_label(&turn.effort), code::EFFORT, false));
+    }
+    if turn.fast_offered(&o) {
+        chips.push(("Fast".into(), code::FAST, turn.fast));
+    }
+    if turn.ultracode_offered(&o) {
+        chips.push(("Ultracode".into(), code::ULTRACODE, turn.ultracode));
+    }
+    if turn_agent == "claude" {
+        chips.push(("/".into(), code::COMMANDS, false));
+    }
+    // The chips wrap onto as many rows as the panel's width needs.
+    let chip_rows = {
+        let (mut x, mut rows) = (left, 1);
+        for (label, _, _) in &chips {
+            let w = f.measure(label, Font::Strong) + f.px(20.0);
+            if x > left && x + w > right {
+                x = left;
+                rows += 1;
+            }
+            x += w + f.px(8.0);
+        }
+        rows
+    };
+    let mut below = h + f.px(20.0) + (h + f.px(8.0)) * chip_rows;
     let composing = app.screen == Screen::Compose && id.is_none();
     if composing {
         below += h + f.px(8.0);
@@ -760,25 +792,16 @@ pub fn layout(app: &App, f: &mut Frame) {
         f.chip(left + w + f.px(8.0), f.y, h, &folder, Act::Custom(code::FOLDER), false);
         f.y += h + f.px(8.0);
     }
-    // The next turn's choices sit above the message box; a click on one moves to its next value.
-    let turn_agent = conversation_agent(app).unwrap_or_else(|| agent.clone());
-    let (turn, o) = with(|c| (c.turn.clone(), options_of(c, Some(&turn_agent)))).unwrap_or_default();
-    let mode_name = modes(&turn_agent).iter().find(|(id, _)| *id == turn.mode).map_or("Default", |(_, n)| n).to_string();
-    let mut chips = vec![(mode_name, code::MODE, false), (turn.model_label(&o), code::MODEL, false)];
-    if !turn.efforts(&o).is_empty() {
-        chips.push((effort_label(&turn.effort), code::EFFORT, false));
-    }
-    if turn.fast_offered(&o) {
-        chips.push(("Fast".into(), code::FAST, turn.fast));
-    }
-    if turn_agent == "claude" {
-        chips.push(("/".into(), code::COMMANDS, false));
-    }
-    let mut x = left;
+    let (mut x, gap) = (left, f.px(8.0));
     for (label, n, on) in chips {
-        x += f.chip(x, f.y, h, &label, Act::Custom(n), on) + f.px(8.0);
+        let w = f.measure(&label, Font::Strong) + f.px(20.0);
+        if x > left && x + w > right {
+            x = left;
+            f.y += h + gap;
+        }
+        x += f.chip(x, f.y, h, &label, Act::Custom(n), on) + gap;
     }
-    f.y += h + f.px(8.0);
+    f.y += h + gap;
     let send_w = f.measure("Send", Font::Strong) + f.px(20.0);
     f.field(Field::Composer, RECT { left, top: f.y, right: right - send_w - f.px(8.0), bottom: f.y + h + f.px(4.0) });
     f.chip(right - send_w, f.y + f.px(2.0), h, "Send", Act::Custom(code::SEND), true);
