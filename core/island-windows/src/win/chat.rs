@@ -49,6 +49,7 @@ mod code {
     pub const SIGN_IN: u32 = 18;
     pub const SUBMIT: u32 = 19;
     pub const SKIP: u32 = 20;
+    pub const COMMANDS: u32 = 21;
     /// Option `o` of question `q` is `PICK + q * 16 + o`.
     pub const PICK: u32 = 100;
 }
@@ -505,6 +506,34 @@ pub fn custom(n: u32) {
                 call(json!({"op": "chatPlan", "id": id, "version": version, "action": action, "feedback": feedback}), tag::DONE);
             }
         }
+        // Claude's slash commands, as its CLI last listed them for this folder; a choice starts the message.
+        code::COMMANDS => {
+            let (agent, cwd) = app::with(|a| {
+                let chat = with(|c| c.id).flatten().and_then(|id| a.chats.iter().find(|c| c.id == id).map(|c| (c.agent.clone(), c.cwd.clone())));
+                chat.or_else(|| with(|c| (c.agent.clone(), c.cwd.clone())))
+            })
+            .flatten()
+            .unwrap_or_default();
+            let reply = super::call_now(&json!({"op": "chatCommands", "agent": agent, "cwd": cwd}));
+            let names: Vec<String> = reply["ok"]["commands"].as_array().into_iter().flatten().filter_map(Value::as_str).take(40).map(|c| format!("/{c}")).collect();
+            if names.is_empty() {
+                with(|c| c.error = Some("No slash commands yet. Claude lists them after its first turn in a folder.".into()));
+                return;
+            }
+            let items: Vec<super::tray::Item> = names.iter().enumerate().map(|(n, c)| (n as u32 + 1, c.as_str(), false)).collect();
+            let chosen = super::tray::menu(panel::hwnd(), &items) as usize;
+            if let Some(command) = chosen.checked_sub(1).and_then(|n| names.get(n)) {
+                let field = panel::field(Field::Composer);
+                let rest = super::fields::text(field);
+                super::fields::set_text(field, &format!("{command} {}", rest.trim_start()));
+                unsafe {
+                    windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(field);
+                    // The caret goes after the text, ready for the command's arguments.
+                    let end = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW(field);
+                    windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(field, windows_sys::Win32::UI::Controls::EM_SETSEL, end as usize, end as isize);
+                }
+            }
+        }
         code::SUBMIT | code::SKIP => {
             // Skip declines the question; the agent carries on without an answer.
             let answers = with(|c| {
@@ -741,6 +770,9 @@ pub fn layout(app: &App, f: &mut Frame) {
     }
     if turn.fast_offered(&o) {
         chips.push(("Fast".into(), code::FAST, turn.fast));
+    }
+    if turn_agent == "claude" {
+        chips.push(("/".into(), code::COMMANDS, false));
     }
     let mut x = left;
     for (label, n, on) in chips {
