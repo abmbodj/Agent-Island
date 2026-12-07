@@ -6,7 +6,8 @@
 
 <p align="center">
   A calm status light for your AI coding agents, in the MacBook notch.<br>
-  Claude Code and Codex. Fully local. No accounts, no telemetry.
+  Claude Code and Codex. Fully local. No accounts, no telemetry.<br>
+  Windows preview in the system tray.
 </p>
 
 <p align="center">
@@ -31,6 +32,17 @@ Each session is a quiet dot in the notch. When an agent needs you, the island op
 
 That is the whole setup. The app is signed and notarized, and updates arrive from GitHub Releases on their own. Requires macOS 14 or later; the notch is optional (other Macs get a slim pill at top center).
 
+### Windows (preview)
+
+Agent Island also runs on Windows 10 and 11 as a tray icon. The tray dot is the status light, and the panel opens beside the taskbar from the icon or **Ctrl+Alt+I**. It shares the Rust core with the Mac app, so sessions, approval cards, conversations, chats and usage work the same way.
+
+It is a preview. CI builds and tests it, but nobody has clicked through it on a real Windows PC yet. There is no signed release and no auto-update yet. To try it:
+
+1. Get a build: the **agent-island-windows-unsigned** artifact from a CI run, or from source with `.\scripts\install.ps1` (needs Rust from rustup.rs). Add `-EditorExtension` to also install the VS Code / Cursor companion.
+2. Start `agent-island.exe` and press **Set Up**. SmartScreen may ask first, because the build is unsigned.
+
+[`docs/windows-testing.md`](docs/windows-testing.md) walks through it step by step. [`docs/windows-parity.md`](docs/windows-parity.md) tracks what matches the Mac app and what doesn't yet. Mote, the updater and Codex TUI identity are not on Windows, and a jump reaches the terminal window but not its tab.
+
 ## What it does
 
 - **Status at a glance.** Five busy agents look like five quiet dots. Amber means an agent needs you, green means one finished. Nothing else competes for your attention.
@@ -54,12 +66,15 @@ cd core && cargo test      # state machine, installer, end-to-end hook → socke
 scripts/install.sh         # Release build → /Applications
 ```
 
+On Windows, from PowerShell: `cd core; cargo test`, then `.\scripts\install.ps1` (release build → `%LOCALAPPDATA%\Programs\AgentIsland`, `-Uninstall` removes it).
+
 Debug aids: `~/Library/Application Support/AgentIsland/bin/island-hook status` prints the live session snapshot. Debug builds honour `AGENT_ISLAND_HOME` (a scratch home for integrations) and `AGENT_ISLAND_RENDER=/tmp/pill.png`.
 
 ### Layout
 
 - `core/` Rust: session store, state machine, agent adapters, local socket server, installer, `island-hook`.
 - `macos/` Swift/AppKit shell.
+- `core/island-windows/` native Win32 tray shell for Windows.
 - `vscode-ext/` companion extension for precise VS Code and Cursor terminal jump.
 - `fixtures/` real hook payloads used by tests.
 - `docs/` plans, specs and manual checks. See [`DESIGN.md`](DESIGN.md) for the visual system.
