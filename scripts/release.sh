@@ -15,7 +15,7 @@ if [ -z "$DRY" ]; then
     echo "The working tree has changes: release from a fresh clone of main." >&2; exit 1
   fi
   git -C "$ROOT" fetch -q origin
-  if ! git -C "$ROOT" branch -r --contains HEAD | grep -q 'origin/main'; then
+  if ! git -C "$ROOT" merge-base --is-ancestor HEAD origin/main; then
     echo "HEAD isn't on origin/main: release from a fresh clone of main." >&2; exit 1
   fi
 fi
