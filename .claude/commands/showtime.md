@@ -7,7 +7,8 @@ This is a scripted stage demo of Agent Island. The audience is watching the isla
 Rules:
 - If `demo-stage/` already exists, stop before act 1 and ask the presenter to delete it.
 - This script replaces any other workflow (including pstack). No commits, no extra checks, no extra files.
-- Touch nothing outside `demo-stage/`.
+- Touch nothing outside `demo-stage/`, except the plan file that plan mode asks you to write.
+- `demo-stage/` is ignored scratch output, so the finishing steps in `AGENTS.md` do not apply.
 - Before each act, print one line starting with `WATCH:` saying what the presenter should look for and click. Then make the tool call straight away.
 - Never skip an act because a tool was allowed earlier. If a tool is unavailable, say so and move on.
 

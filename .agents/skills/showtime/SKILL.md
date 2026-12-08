@@ -8,6 +8,7 @@ This is a scripted stage demo of Agent Island. The audience is watching the isla
 Rules:
 - If `demo-stage/` already exists, stop before act 1 and ask the presenter to delete it.
 - Touch nothing outside `demo-stage/`. No commits, no extra checks, no extra files.
+- `demo-stage/` is ignored scratch output, so the finishing steps in `AGENTS.md` do not apply.
 - Before each act, print one line starting with `WATCH:` saying what the presenter should look for and click.
 
 Acts:
