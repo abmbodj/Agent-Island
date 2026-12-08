@@ -5,11 +5,10 @@ dev="$(cd "$(dirname "$0")" && pwd)/scripts/dev"
 picture="$HOME/Pictures/agent-island-backdrop.jpg"
 if [ -f "$picture" ]; then
     app="${TMPDIR:-/tmp}/agent-island-backdrop"
-    # "Jump" lands on this window, so make it look like the website agent's terminal.
-    clear
-    printf '%s\n' 'website · Claude Code' '' '> The pricing page jumps around while it loads. Fix it.' '' \
-        '  The hero image had no size. I set its width and height.' ''
-    xcrun swiftc "$dev/backdrop.swift" -o "$app" && exec "$app" "$picture" "$dev/stage.py"
+    if xcrun swiftc "$dev/backdrop.swift" -o "$app"; then
+        printf '\033[2t' # tuck this window away, so a jump shows only the session's own terminal
+        exec "$app" "$picture" "$dev/stage.py"
+    fi
     echo "Backdrop unavailable, running here instead."
 fi
 exec python3 "$dev/stage.py"
