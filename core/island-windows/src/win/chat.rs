@@ -156,6 +156,9 @@ fn reset(agent: String, cwd: String) {
         let generation = c.generation.wrapping_add(1) & 0x00FF_FFFF;
         *c = Convo { agent, cwd, generation, ..Default::default() };
     });
+    // The draft's state goes with the conversation, or a stale `/command` would keep a tray "open".
+    SLASH.with(|s| s.replace(None));
+    BLANK.with(|b| b.set(true));
 }
 
 fn home() -> String {
@@ -500,6 +503,11 @@ pub fn tray_key(vk: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_TAB, VK_UP};
     let composer = panel::field(Field::Composer);
     let in_composer = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == composer;
+    // Trays only exist on the new-chat and conversation screens; elsewhere Esc keeps its meaning.
+    let composing = super::app::with(|a| matches!(a.screen, super::app::Screen::Chat(_) | super::app::Screen::Compose)).unwrap_or(false);
+    if !composing {
+        return false;
+    }
     if vk == VK_ESCAPE as u32 {
         let closed = with(|c| {
             if c.picker.take().is_some() {

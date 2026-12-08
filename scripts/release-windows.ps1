@@ -13,6 +13,18 @@ if ($Toml -notmatch "(?m)^version = `"$([regex]::Escape($Version))`"") {
     throw "core\island-windows\Cargo.toml isn't at version $Version; bump the versions first."
 }
 
+# The zip must be built from the commit the tag will name: a clean tree at origin/main.
+$ErrorActionPreference = 'Continue'
+git -C $Root fetch -q origin main
+$Head = (git -C $Root rev-parse HEAD).Trim()
+$Main = (git -C $Root rev-parse origin/main).Trim()
+$Dirty = git -C $Root status --porcelain --untracked-files=no
+$ErrorActionPreference = 'Stop'
+if (-not $DryRun) {
+    if ($Head -ne $Main) { throw "HEAD ($Head) isn't origin/main ($Main): check out the merged main first." }
+    if ($Dirty) { throw 'The working tree has changes: release from a clean main.' }
+}
+
 Push-Location (Join-Path $Root 'core')
 try {
     # Cargo prints progress on stderr, which PowerShell 5.1 turns into terminating errors under
@@ -63,9 +75,11 @@ $ErrorActionPreference = 'Continue'
 gh release view $Tag --repo $Repo *> $null
 $Exists = $LASTEXITCODE -eq 0
 if ($Exists) {
+    $Target = (gh release view $Tag --repo $Repo --json targetCommitish --jq .targetCommitish).Trim()
+    if ($Target -ne $Head) { $ErrorActionPreference = 'Stop'; throw "$Tag targets $Target, but this build is ${Head}: check out that commit and run again." }
     gh release upload $Tag $Zip $Latest --repo $Repo --clobber
 } else {
-    gh release create $Tag $Zip $Latest --repo $Repo --draft --target main --title "Agent Island $Version" --generate-notes
+    gh release create $Tag $Zip $Latest --repo $Repo --draft --target $Head --title "Agent Island $Version" --generate-notes
 }
 $Code = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'

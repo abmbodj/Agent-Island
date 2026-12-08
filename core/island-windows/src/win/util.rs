@@ -42,9 +42,9 @@ pub mod color {
     pub const INK_85: COLORREF = rgb(201, 200, 195);
     /// White 15%: the chosen segment.
     pub const LIFT_SELECTED: COLORREF = rgb(38, 38, 38);
-    /// Claude Code's Ultracode violet #d0b4ff, only on the model chip while Ultracode is on.
     /// The switch's on track: macOS's dark-mode system blue, the default accent.
     pub const ACCENT: COLORREF = rgb(10, 132, 255);
+    /// Claude Code's Ultracode violet #d0b4ff, only on the model chip while Ultracode is on.
     pub const ULTRACODE: COLORREF = rgb(208, 180, 255);
     /// Amber at 13% over black, for attention pills.
     pub const AMBER_WASH: COLORREF = rgb(33, 23, 6);
@@ -137,7 +137,6 @@ pub fn fill(dc: HDC, r: &RECT, c: COLORREF) {
     }
 }
 
-/// A rounded fill, anti-aliased (GDI+), as the macOS shapes are.
 /// White at `alpha` over `under`: how a macOS `Color.white.opacity(alpha)` lift lands on that surface.
 pub fn lift(under: COLORREF, alpha: f32) -> COLORREF {
     let ch = |shift: u32| {
@@ -156,6 +155,7 @@ pub fn mix(under: COLORREF, c: COLORREF, alpha: f32) -> COLORREF {
     ch(0) | ch(8) | ch(16)
 }
 
+/// A rounded fill, anti-aliased (GDI+), as the macOS shapes are.
 pub fn round_fill(dc: HDC, r: &RECT, c: COLORREF, radius: i32) {
     if radius > 0 {
         let canvas = super::gdip::Canvas::hdc(dc);
