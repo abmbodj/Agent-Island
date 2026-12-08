@@ -180,8 +180,10 @@ def show(folder):
           "Open the panel, click website, scroll, then use jump (it lands on this window). Press Back.")
     pause()
 
-    scene("3. Approve a command", "payments-api needs me. Amber is the only thing that asks for attention.",
-          "Click Allow. Mention the 2 second undo.")
+    scene("3. It finds you", "I'm in another app, maybe on another screen. When an agent needs me, the card comes to me.",
+          "Press Enter, then switch to your browser or slides. In 5 seconds the card opens. Click Allow.")
+    pause()
+    time.sleep(5)
     api.approve("Bash", {"command": "npm test -- charge", "description": "Run the checkout tests"},
                 "Tests: 12 passed, 1 failed (retry creates a second charge)",
                 "Reproduced: a retry creates a second charge. Adding an idempotency key.")
