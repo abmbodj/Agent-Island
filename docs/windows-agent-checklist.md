@@ -141,7 +141,7 @@ Find out which shell the CLIs run hooks through. This is the biggest unknown on 
 | P2 | Agent | With the meters hidden, or the panel closed, run `Get-CimInstance Win32_Process -Filter "Name like 'codex%'" \| Select ProcessId, CommandLine` every 30 s for 2 minutes. | No `codex app-server` starts. With the meters shown and the panel open, one starts about once a minute and exits within seconds. |
 | P3 | Person | In the scratch repository (with a GitHub remote and `gh auth status` OK), have a session commit on a branch, then right-click its row. | **Open pull request into main**, plus one item for each other base. |
 | P4 | Person | Choose it, then choose **Cancel pull request** while one is being written on a second branch. | The PR opens in the browser and the item becomes **View pull request**. The cancel stops the second one. |
-| P5 | Person | Make one fail (for example with no remote). | The reason is shown, and **Retry pull request into <base>** goes into the same base. |
+| P5 | Person | Make one fail (for example with no remote). | The reason is shown, and **Retry pull request into** (the chosen base) goes into that same base. |
 
 ## Y. System integration
 
