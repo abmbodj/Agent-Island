@@ -40,13 +40,31 @@ pub enum Look {
     Plain { label: String, font: Font, color: COLORREF, fill: Option<COLORREF>, left: bool },
     /// A glyph from Segoe MDL2 Assets.
     Icon(char),
+    /// A quiet disclosure: a small glyph then a label in `secondary`, as macOS's Usage toggle.
+    Toggle { glyph: char, label: String, shut: bool },
     Row(RowLook),
+    /// A quiet picker chip (`PickerChip`): name, a detail in `secondary`, a chevron; lifted when `on`, and
+    /// tinted (Ultracode's violet) when `tint` is set.
+    Chip { icon: Option<char>, label: String, detail: Option<String>, chevron: bool, on: bool, tint: Option<COLORREF> },
+    /// A picker tray's row (`TrayRow`): an optional glyph, the name, a detail in `secondary`, a check
+    /// when `selected`. `hint` is drawn lifted, as the keyboard's place in the command tray.
+    TrayRow { icon: Option<char>, name: String, detail: String, selected: bool, hint: bool },
+    /// A tray row with a switch at its end (`SwitchRow`): Fast mode, Ultracode.
+    Switch { icon: char, name: String, detail: String, on: bool },
+    /// One level of a segmented row (`EffortSegments`), lifted when chosen.
+    Pill { label: String, on: bool },
+    /// A 24 pt glyph button, round on `fill` when set (the send button).
+    Glyph { glyph: char, fill: Option<COLORREF>, ink: COLORREF },
+    /// One side of the agent toggle: the mark and the name, on a capsule when chosen.
+    Segment { agent: String, label: String, on: bool },
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Kind {
     Text { s: String, font: Font, color: COLORREF, flags: u32 },
     Fill { color: COLORREF, radius: i32 },
+    /// An agent's official mark, with its state glyph as a corner badge when `badge` is set.
+    Mark { agent: String, badge: Option<crate::model::State> },
     Button { look: Look, act: Act, name: String },
 }
 
@@ -103,6 +121,10 @@ impl Frame<'_> {
         self.items.push(Item { r, kind: Kind::Fill { color, radius } });
     }
 
+    pub fn mark(&mut self, r: RECT, agent: &str, badge: Option<crate::model::State>) {
+        self.items.push(Item { r, kind: Kind::Mark { agent: agent.into(), badge } });
+    }
+
     pub fn button(&mut self, r: RECT, look: Look, act: Act, name: impl Into<String>) {
         self.items.push(Item { r, kind: Kind::Button { look, act, name: name.into() } });
     }
@@ -152,6 +174,7 @@ pub struct RowLook {
     pub title: String,
     pub context: Option<String>,
     pub status: &'static str,
+    pub state: crate::model::State,
     pub tone: Tone,
     pub elapsed: String,
     pub detail: Option<String>,

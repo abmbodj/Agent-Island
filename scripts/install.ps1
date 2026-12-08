@@ -35,8 +35,13 @@ if ($Uninstall) {
 
 Push-Location (Join-Path $Root 'core')
 try {
+    # Cargo prints progress on stderr, which PowerShell 5.1 turns into terminating errors under
+    # ErrorActionPreference Stop when the output is redirected, so only the exit code decides.
+    $ErrorActionPreference = 'Continue'
     cargo build --release -p island-windows -p island-hook
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    $Code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($Code -ne 0) { throw 'cargo build failed' }
 } finally {
     Pop-Location
 }

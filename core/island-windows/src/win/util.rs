@@ -36,6 +36,16 @@ pub mod color {
     pub const LIFT_BLOCK: COLORREF = rgb(20, 20, 20);
     pub const LIFT_HOVER: COLORREF = rgb(28, 28, 28);
     pub const LIFT_PRESS: COLORREF = rgb(38, 38, 38);
+    /// White 11%: a meter's track, a resting secondary control.
+    pub const LIFT_RAISED: COLORREF = rgb(28, 28, 28);
+    /// Ink at 85% over black: a meter's fill.
+    pub const INK_85: COLORREF = rgb(201, 200, 195);
+    /// White 15%: the chosen segment.
+    pub const LIFT_SELECTED: COLORREF = rgb(38, 38, 38);
+    /// Claude Code's Ultracode violet #d0b4ff, only on the model chip while Ultracode is on.
+    /// The switch's on track: macOS's dark-mode system blue, the default accent.
+    pub const ACCENT: COLORREF = rgb(10, 132, 255);
+    pub const ULTRACODE: COLORREF = rgb(208, 180, 255);
     /// Amber at 13% over black, for attention pills.
     pub const AMBER_WASH: COLORREF = rgb(33, 23, 6);
     pub const GREEN_WASH: COLORREF = rgb(12, 29, 17);
@@ -54,9 +64,16 @@ pub enum Font {
     Small,
     SmallStrong,
     Title,
+    /// The list's heading (13 pt semibold).
+    Heading,
     Mono,
     /// Segoe MDL2 Assets glyphs (Windows 10 and 11).
     Icon,
+    /// Segoe MDL2 glyphs at 11 pt (tray rows) and 8 pt (chevrons).
+    Icon11,
+    Glyph8,
+    /// 12 pt medium (`TextStyle.labelMedium`): a chosen tray row or segment.
+    Medium,
 }
 
 impl Font {
@@ -66,9 +83,14 @@ impl Font {
             Font::Strong => (12.0, FW_SEMIBOLD as i32, "Segoe UI"),
             Font::Small => (11.0, FW_NORMAL as i32, "Segoe UI"),
             Font::SmallStrong => (11.0, FW_SEMIBOLD as i32, "Segoe UI"),
-            Font::Title => (13.0, FW_SEMIBOLD as i32, "Segoe UI"),
+            // A card's request or question, and the new-chat heading (`TextStyle.title`).
+            Font::Title => (15.0, FW_SEMIBOLD as i32, "Segoe UI"),
+            Font::Heading => (13.0, FW_SEMIBOLD as i32, "Segoe UI"),
             Font::Mono => (11.5, FW_NORMAL as i32, "Consolas"),
             Font::Icon => (10.0, FW_NORMAL as i32, "Segoe MDL2 Assets"),
+            Font::Icon11 => (11.0, FW_NORMAL as i32, "Segoe MDL2 Assets"),
+            Font::Glyph8 => (8.0, FW_SEMIBOLD as i32, "Segoe MDL2 Assets"),
+            Font::Medium => (12.0, 500, "Segoe UI"),
         }
     }
 }
@@ -115,7 +137,31 @@ pub fn fill(dc: HDC, r: &RECT, c: COLORREF) {
     }
 }
 
+/// A rounded fill, anti-aliased (GDI+), as the macOS shapes are.
+/// White at `alpha` over `under`: how a macOS `Color.white.opacity(alpha)` lift lands on that surface.
+pub fn lift(under: COLORREF, alpha: f32) -> COLORREF {
+    let ch = |shift: u32| {
+        let c = ((under >> shift) & 0xFF) as f32;
+        ((c + alpha * (255.0 - c)).round() as u32).min(255) << shift
+    };
+    ch(0) | ch(8) | ch(16)
+}
+
+/// `c` at `alpha` over `under`.
+pub fn mix(under: COLORREF, c: COLORREF, alpha: f32) -> COLORREF {
+    let ch = |shift: u32| {
+        let (a, b) = (((under >> shift) & 0xFF) as f32, ((c >> shift) & 0xFF) as f32);
+        ((a + alpha * (b - a)).round() as u32).min(255) << shift
+    };
+    ch(0) | ch(8) | ch(16)
+}
+
 pub fn round_fill(dc: HDC, r: &RECT, c: COLORREF, radius: i32) {
+    if radius > 0 {
+        let canvas = super::gdip::Canvas::hdc(dc);
+        canvas.round_rect(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, radius as f32, super::gdip::argb(c, 255));
+        return;
+    }
     unsafe {
         let b = CreateSolidBrush(c);
         let p = CreatePen(PS_SOLID, 1, c);
@@ -131,25 +177,38 @@ pub fn round_fill(dc: HDC, r: &RECT, c: COLORREF, radius: i32) {
 
 /// Draw `text` in `r` with `DrawTextW` flags; returns the height it used.
 pub fn text(dc: HDC, s: &str, r: &RECT, font: HFONT, c: COLORREF, flags: u32) -> i32 {
-    let w: Vec<u16> = s.encode_utf16().collect();
+    // DrawTextW faults on an empty string with ellipsis flags (an empty Vec's pointer is dangling), and on
+    // a rect with no width: there is nothing to draw in either case.
+    if s.is_empty() || r.right <= r.left || r.bottom <= r.top {
+        return 0;
+    }
+    let w = wide_text(s);
     let mut r = *r;
     unsafe {
         let old = SelectObject(dc, font);
         SetTextColor(dc, c);
         SetBkMode(dc, TRANSPARENT as i32);
-        let h = DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, flags | DT_NOPREFIX);
+        let h = DrawTextW(dc, w.as_ptr(), w.len() as i32 - 1, &mut r, flags | DT_NOPREFIX);
         SelectObject(dc, old);
         h
     }
 }
 
+/// `s` as UTF-16 with a terminating NUL, so DrawTextW never reads past the end, even with an ellipsis flag.
+fn wide_text(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// The width `s` takes in `font`.
 pub fn measure(dc: HDC, s: &str, font: HFONT) -> i32 {
-    let w: Vec<u16> = s.encode_utf16().collect();
+    if s.is_empty() {
+        return 0;
+    }
+    let w = wide_text(s);
     let mut r = RECT { left: 0, top: 0, right: 10_000, bottom: 1000 };
     unsafe {
         let old = SelectObject(dc, font);
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(dc, w.as_ptr(), w.len() as i32 - 1, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(dc, old);
     }
     r.right - r.left
@@ -157,11 +216,14 @@ pub fn measure(dc: HDC, s: &str, font: HFONT) -> i32 {
 
 /// The height `s` takes wrapped to `width`.
 pub fn measure_wrapped(dc: HDC, s: &str, font: HFONT, width: i32) -> i32 {
-    let w: Vec<u16> = s.encode_utf16().collect();
+    if s.is_empty() {
+        return 0;
+    }
+    let w = wide_text(s);
     let mut r = RECT { left: 0, top: 0, right: width.max(1), bottom: 0 };
     unsafe {
         let old = SelectObject(dc, font);
-        DrawTextW(dc, w.as_ptr(), w.len() as i32, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+        DrawTextW(dc, w.as_ptr(), w.len() as i32 - 1, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
         SelectObject(dc, old);
     }
     r.bottom - r.top

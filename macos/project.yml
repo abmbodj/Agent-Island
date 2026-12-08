@@ -21,7 +21,7 @@ targets:
         PRODUCT_NAME: Agent Island
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.abmbodj.agentisland
-        MARKETING_VERSION: 0.9.0
+        MARKETING_VERSION: 1.0.0
         CURRENT_PROJECT_VERSION: 1
         INFOPLIST_FILE: AgentIsland/Info.plist
         CODE_SIGN_ENTITLEMENTS: AgentIsland/AgentIsland.entitlements

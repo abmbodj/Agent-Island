@@ -58,7 +58,8 @@ pub fn create(parent: HWND, field: Field) -> HWND {
         Field::Search | Field::Answer => ("EDIT", ES_AUTOHSCROLL as u32),
         Field::Secret => ("EDIT", (ES_AUTOHSCROLL | ES_PASSWORD) as u32),
         // Enter sends (the message loop takes it first); Shift+Enter starts a new line.
-        Field::Composer => ("EDIT", (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL),
+        // No scroll bar, as macOS's field: it scrolls with the caret and the wheel.
+        Field::Composer => ("EDIT", (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32),
         Field::Transcript => {
             static LOADED: OnceLock<()> = OnceLock::new();
             LOADED.get_or_init(|| unsafe {
@@ -86,6 +87,10 @@ pub fn create(parent: HWND, field: Field) -> HWND {
         SetWindowPos(h, label, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let font = super::util::font(parent, super::util::Font::Body);
         SendMessageW(h, WM_SETFONT, font as WPARAM, 1);
+        if field == Field::Composer {
+            COMPOSER.with(|c| c.set(h as isize));
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(h, Some(placeholder_proc), 1, 0);
+        }
         if field == Field::Transcript {
             SendMessageW(h, EM_SETBKGNDCOLOR, 0, color::PANEL as LPARAM);
             SendMessageW(h, EM_SETEVENTMASK, 0, ENM_LINK as LPARAM);
@@ -125,6 +130,42 @@ pub fn set_text(h: HWND, s: &str) {
     if text(h) != s {
         unsafe { SetWindowTextW(h, wide(s).as_ptr()) };
     }
+}
+
+thread_local! {
+    static PLACEHOLDER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static COMPOSER: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// What the empty composer says, as macOS's placeholder ("Describe a task for Claude Code…", "Reply…").
+pub fn set_placeholder(s: &str) {
+    let h = COMPOSER.with(|c| c.get()) as HWND;
+    let changed = PLACEHOLDER.with_borrow_mut(|p| if p != s { *p = s.to_string(); true } else { false });
+    if changed && !h.is_null() {
+        unsafe { InvalidateRect(h, std::ptr::null(), 1) };
+    }
+}
+
+/// A multi-line EDIT has no cue banner: draw the placeholder over it while it's empty.
+unsafe extern "system" fn placeholder_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    let r = unsafe { windows_sys::Win32::UI::Shell::DefSubclassProc(h, msg, wparam, lparam) };
+    if msg == WM_PAINT && unsafe { GetWindowTextLengthW(h) } == 0 {
+        let text = PLACEHOLDER.with_borrow(|p| p.clone());
+        if !text.is_empty() {
+            unsafe {
+                let dc = GetDC(h);
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(h, &mut rc);
+                // The EDIT's own left margin, so the caret sits where the text starts.
+                let margins = SendMessageW(h, 0x00D4 /* EM_GETMARGINS */, 0, 0) as u32;
+                rc.left += (margins & 0xFFFF) as i32;
+                let font = SendMessageW(h, WM_GETFONT, 0, 0) as HFONT;
+                super::util::text(dc, &text, &rc, font, color::MUTED, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+                ReleaseDC(h, dc);
+            }
+        }
+    }
+    r
 }
 
 /// Dark fields: ink on a lifted block.
