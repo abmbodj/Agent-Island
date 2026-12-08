@@ -16,12 +16,20 @@ pub fn agent_name(agent: &str) -> &'static str {
     }
 }
 
-/// The provider's mark: Claude's clay asterisk, Codex's ring, on a quiet tile.
-pub fn mark(agent: &str) -> (&'static str, COLORREF) {
-    match agent {
-        "codex" => ("\u{25CE}", color::INK),
-        "cursor" => ("\u{25B2}", color::INK),
-        _ => ("\u{2733}", color::CLAY),
+/// The agent's official mark in `r` (Claude's spark in clay, Codex's knot in ink), with an optional state
+/// glyph on its corner on a notch-black disc, as macOS's `AgentMark` and `AgentBadge`.
+pub fn draw_mark(dc: HDC, r: &RECT, agent: &str, badge: Option<State>, hwnd: HWND) {
+    let c = super::gdip::Canvas::hdc(dc);
+    let size = (r.right - r.left).min(r.bottom - r.top) as f32;
+    super::gdip::mark(&c, agent, r.left as f32, r.top as f32, size);
+    if let Some(state) = badge {
+        let g = util::px(hwnd, 7.0) as f32;
+        let pad = util::px(hwnd, 2.0) as f32;
+        // Bottom-trailing corner, nudged out by 4 pt as on macOS.
+        let x = r.left as f32 + size - g - pad + util::px(hwnd, 4.0) as f32;
+        let y = r.top as f32 + size - g - pad + util::px(hwnd, 4.0) as f32;
+        c.ellipse(x - pad, y - pad, g + pad * 2.0, g + pad * 2.0, super::gdip::argb(color::PANEL, 255));
+        super::gdip::glyph(&c, agent, state, x, y, g);
     }
 }
 
@@ -39,11 +47,13 @@ pub fn draw_row(dc: HDC, r: RECT, row: &RowLook, lift: Option<COLORREF>, fonts: 
     if let Some(l) = lift.or(row.selected.then_some(color::LIFT_HOVER)) {
         util::round_fill(dc, &r, l, px(8.0));
     }
-    // Agent tile.
+    // The agent's mark on a quiet tile (`AgentTile`): 15 pt in a 30 pt square, control radius.
     let tile = RECT { left: r.left + px(10.0), top: r.top + px(9.0), right: r.left + px(40.0), bottom: r.top + px(39.0) };
-    util::round_fill(dc, &tile, color::LIFT_INSET, px(6.0));
-    let (glyph, ink) = mark(&row.agent);
-    util::text(dc, glyph, &tile, fonts.get(hwnd, Font::Title), ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    let canvas = super::gdip::Canvas::hdc(dc);
+    canvas.round_rect(tile.left as f32, tile.top as f32, (tile.right - tile.left) as f32, (tile.bottom - tile.top) as f32, px(8.0) as f32, super::gdip::argb(color::LIFT_INSET, 255));
+    let m = px(15.0);
+    let (mx, my) = (tile.left + (tile.right - tile.left - m) / 2, tile.top + (tile.bottom - tile.top - m) / 2);
+    super::gdip::mark(&canvas, &row.agent, mx as f32, my as f32, m as f32);
     let left = tile.right + px(10.0);
     let right = r.right - px(10.0);
     let line = |top: f32, h: f32| RECT { left, top: r.top + px(top), right, bottom: r.top + px(top + h) };
@@ -53,14 +63,23 @@ pub fn draw_row(dc: HDC, r: RECT, row: &RowLook, lift: Option<COLORREF>, fonts: 
     let time_w = util::measure(dc, &row.elapsed, small).max(px(26.0));
     let title_line = line(8.0, 20.0);
     util::text(dc, &row.elapsed, &title_line, small, color::MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    // The state pill (`StatusPill`): its glyph and its word on a 20 pt capsule tinted by tone.
     let (pill_ink, pill_fill) = tint(row.tone);
     let label_w = util::measure(dc, row.status, strong);
     let pad = if pill_fill.is_some() { px(7.0) } else { 0 };
-    let pill = RECT { right: right - time_w - px(8.0), left: right - time_w - px(8.0) - label_w - pad * 2, top: title_line.top, bottom: title_line.bottom };
+    let glyph = px(6.0);
+    let glyph_w = glyph + px(5.0);
+    let mid = (title_line.top + title_line.bottom) / 2;
+    let pill = RECT { right: right - time_w - px(8.0), left: right - time_w - px(8.0) - label_w - glyph_w - pad * 2, top: mid - px(10.0), bottom: mid + px(10.0) };
     if let Some(f) = pill_fill {
-        util::round_fill(dc, &pill, f, px(10.0));
+        let h = (pill.bottom - pill.top) as f32;
+        canvas.round_rect(pill.left as f32, pill.top as f32, (pill.right - pill.left) as f32, h, h / 2.0, super::gdip::argb(f, 255));
     }
-    util::text(dc, row.status, &pill, strong, pill_ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    let gy = pill.top + (pill.bottom - pill.top - glyph) / 2;
+    super::gdip::glyph(&canvas, &row.agent, row.state, (pill.left + pad) as f32, gy as f32, glyph as f32);
+    drop(canvas);
+    let label = RECT { left: pill.left + pad + glyph_w, right: pill.right - pad, ..pill };
+    util::text(dc, row.status, &label, strong, pill_ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     let title = RECT { right: pill.left - px(8.0), ..title_line };
     util::text(dc, &row.title, &title, fonts.get(hwnd, Font::Strong), color::INK, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     let mut top = 30.0;
@@ -92,6 +111,7 @@ fn row_look(app: &App, entry: &entries::Entry, show_provider: bool) -> RowLook {
         title: entry.title.clone(),
         context,
         status,
+        state: entry.state,
         tone,
         elapsed: if entry.since > 0 { model::elapsed(entry.since, now_ms()) } else { String::new() },
         detail: model::detail(entry.state, session),
@@ -121,8 +141,8 @@ fn header(app: &App, f: &mut Frame) {
         f.field(Field::Search, RECT { left: x, top: top + f.px(3.0), right: right_end, bottom: top + h - f.px(3.0) });
     } else {
         let title = lines::heading(&app.list, &app.route);
-        let tw = f.measure(&title, Font::Title);
-        f.text(RECT { left: x, top, right: x + tw + 2, bottom: top + h }, title, Font::Title, color::INK, DT_VCENTER | DT_SINGLELINE);
+        let tw = f.measure(&title, Font::Heading);
+        f.text(RECT { left: x, top, right: x + tw + 2, bottom: top + h }, title, Font::Heading, color::INK, DT_VCENTER | DT_SINGLELINE);
         if app.route == Route::Activity {
             let summary = lines::activity_summary(&app.list);
             f.text(RECT { left: x + tw + f.px(8.0), top, right: right_end - 2 * icon, bottom: top + h }, summary, Font::Body, color::SECONDARY, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);

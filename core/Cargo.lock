@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "island-core"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "island-ipc",
  "libc",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "island-hook"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "island-core",
  "island-ipc",
@@ -125,14 +125,14 @@ dependencies = [
 
 [[package]]
 name = "island-ipc"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "island-windows"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "island-core",
  "serde",

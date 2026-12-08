@@ -1,5 +1,5 @@
 //! The Win32 host: one instance per user, the core started in-process, a hidden window that owns the tray
-//! icon, and the panel. Snapshots and call replies arrive on core threads and are posted to the UI thread.
+//! icon, the island at the top centre of the display (the notch, as on a Mac), and its panel. Snapshots and call replies arrive on core threads and are posted to the UI thread.
 // Window handles are raw pointers that Win32 validates itself; these wrappers never dereference them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod app;
@@ -10,6 +10,8 @@ pub mod folder;
 pub mod footer;
 pub mod handoff;
 pub mod frame;
+pub mod gdip;
+pub mod island;
 pub mod jump;
 pub mod list;
 pub mod panel;
@@ -205,8 +207,13 @@ fn tray_menu(hwnd: HWND) {
     }
 }
 
-/// Open the panel from the hotkey, the tray or a second launch; first-run setup comes first, once.
-fn summon() {
+/// The tray menu, also on a right-click of the island.
+pub fn menu() {
+    tray_menu(host());
+}
+
+/// Open the panel from the island, the hotkey, the tray or a second launch; first-run setup comes first, once.
+pub fn summon() {
     if !settings::flag("setupDone", false) {
         if setup::load() {
             app::with(|a| a.screen = app::Screen::Setup);
@@ -256,6 +263,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             if let Ok(s) = serde_json::from_str::<Snapshot>(&json) {
                 screens::snapshot(s);
                 refresh_tray(hwnd, false);
+                island::update();
             }
             0
         }
@@ -302,6 +310,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
     }
 }
 
+const FIELD_KINDS: [frame::Field; 4] = [frame::Field::Search, frame::Field::Answer, frame::Field::Secret, frame::Field::Composer];
+
 const NIN_SELECT_KEY: u32 = windows_sys::Win32::UI::Shell::NIN_SELECT | windows_sys::Win32::UI::Shell::NINF_KEY;
 
 /// `agent-island --quit` asks a running island to quit cleanly (the installer uses it); otherwise a second
@@ -346,6 +356,7 @@ pub fn run() {
     }
     HOST.store(hwnd as isize, Ordering::SeqCst);
     refresh_tray(hwnd, true);
+    island::create();
     // Foreground changes, to release requests whose terminal you switch to; delivered through this thread's
     // message loop, with no polling.
     let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, std::ptr::null_mut(), Some(foreground), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
@@ -389,6 +400,7 @@ pub fn run() {
 
 unsafe extern "system" fn foreground(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, _object: i32, _child: i32, _thread: u32, _time: u32) {
     screens::foreground(hwnd);
+    island::foreground(hwnd);
 }
 
 /// Enter and Esc for the whole panel, before the fields see them: Enter presses the focused button or
@@ -397,6 +409,10 @@ unsafe extern "system" fn foreground(_hook: HWINEVENTHOOK, _event: u32, hwnd: HW
 fn panel_key(vk: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_ESCAPE, VK_RETURN, VK_SHIFT};
     let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+    // An open tray in the composer takes Esc, and the command tray Up, Down, Tab and Enter.
+    if !shift && chat::tray_key(vk) {
+        return true;
+    }
     if vk == VK_RETURN as u32 && !shift {
         if !panel::press_focused() {
             screens::enter();
@@ -410,6 +426,14 @@ fn panel_key(vk: u32) -> bool {
     let ctrl = unsafe { GetKeyState(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL as i32) } < 0;
     if ctrl && vk == 'V' as u32 && chat::paste_image() {
         return true;
+    }
+    // Select all in a text field, as macOS's Command-A; Windows' multi-line EDIT has no shortcut for it.
+    if ctrl && vk == 'A' as u32 {
+        let focus = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+        if FIELD_KINDS.iter().any(|f| panel::field(*f) == focus) {
+            unsafe { SendMessageW(focus, 0x00B1 /* EM_SETSEL */, 0, -1isize as LPARAM) };
+            return true;
+        }
     }
     panel::key(vk)
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Release: build → sign (hardened runtime) → notarize → staple → DMG → Sparkle appcast → GitHub release.
-# Usage: scripts/release.sh 0.1.0 [--dry-run] [--unsigned]   (--unsigned allows a non-notarized build; never publish one)
+# Usage: scripts/release.sh 1.0.0 [--dry-run] [--unsigned]   (--unsigned allows a non-notarized build; never publish one)
 # Needs: a "Developer ID Application" cert (falls back to Apple Development, unnotarized),
 #        `xcrun notarytool store-credentials AgentIsland` for notarization,
 #        the Sparkle EdDSA key in the login keychain (account "agentisland").
@@ -59,4 +59,16 @@ echo "Built: $DMG"; echo "Appcast: $OUT/appcast.xml"
 cp "$DMG" "$OUT/AgentIsland.dmg"
 if [ -n "$DRY" ]; then echo "Dry run: not publishing."; exit 0; fi
 if [ -n "$UNSIGNED" ]; then echo "Refusing to publish an --unsigned build." >&2; exit 1; fi
-gh release create "v$V" "$DMG" "$OUT/AgentIsland.dmg" "$OUT/appcast.xml" --repo "$REPO" --title "Agent Island $V" --generate-notes
+# scripts/release-windows.ps1 may already have made a draft with the Windows zip: complete and publish it.
+HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)"
+if gh release view "v$V" --repo "$REPO" >/dev/null 2>&1; then
+  # The draft's Windows zip was built from its target commit; the DMG must come from the same one.
+  TARGET="$(gh release view "v$V" --repo "$REPO" --json targetCommitish --jq .targetCommitish)"
+  if [ "$TARGET" != "$HEAD_SHA" ]; then
+    echo "The v$V draft targets $TARGET, but this build is $HEAD_SHA: check out that commit and run again." >&2; exit 1
+  fi
+  gh release upload "v$V" "$DMG" "$OUT/AgentIsland.dmg" "$OUT/appcast.xml" --repo "$REPO" --clobber
+  gh release edit "v$V" --repo "$REPO" --draft=false --latest
+else
+  gh release create "v$V" "$DMG" "$OUT/AgentIsland.dmg" "$OUT/appcast.xml" --repo "$REPO" --target "$HEAD_SHA" --title "Agent Island $V" --generate-notes
+fi

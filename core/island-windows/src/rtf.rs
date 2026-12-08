@@ -55,8 +55,8 @@ const HEADER: &str = concat!(
     r"{\rtf1\ansi\ansicpg1252\deff0\uc1",
     r"{\fonttbl{\f0\fswiss Segoe UI;}{\f1\fmodern Consolas;}}",
     r"{\colortbl;\red237\green235\blue229;\red173\green170\blue165;\red131\green128\blue122;\red255\green179\blue48;",
-    r"\red94\green220\blue129;\red118\green199\blue136;\red237\green117\blue110;\red38\green38\blue38;\red46\green46\blue46;}",
-    r"\viewkind4\f0\fs20\cf1 "
+    r"\red94\green220\blue129;\red118\green199\blue136;\red237\green117\blue110;\red38\green38\blue38;\red20\green20\blue20;}",
+    r"\viewkind4\f0\fs26\cf1 "
 );
 
 /// Escape text for RTF: control characters, and everything outside ASCII as `\uN?`.
@@ -269,10 +269,8 @@ fn markdown_in(source: &str, entry: Option<usize>) -> String {
                 let _ = write!(out, r"\pard\li200\sa100{{\cf{SECONDARY} {}}}\par ", inline(&text));
             }
             Block::Code(language, text) => {
-                out.push_str(&code_block(&language, &text));
-                if let Some(index) = entry {
-                    let _ = write!(out, r"\pard\qr\sa80{{\fs16 {}}}\par ", link(&format!("copy:{index}:{code}"), "Copy"));
-                }
+                let copy = entry.map(|index| link(&format!("copy:{index}:{code}"), "Copy"));
+                out.push_str(&code_block(&language, &text, copy.as_deref()));
                 code += 1;
             }
             Block::Table(rows) => {
@@ -292,12 +290,33 @@ fn markdown_in(source: &str, entry: Option<usize>) -> String {
     out
 }
 
-fn code_block(language: &str, text: &str) -> String {
+thread_local! {
+    /// The transcript's text width in twips, for right-aligned tab stops; 0 when unknown.
+    static WIDTH: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// The transcript's text width in twips, so a code block's Copy sits at its right edge.
+pub fn set_width(twips: i32) {
+    WIDTH.with(|w| w.set(twips));
+}
+
+/// A code block as macOS's `CodeBlock`: the language ("code" when none) and Copy on one row, then the code.
+fn code_block(language: &str, text: &str, copy: Option<&str>) -> String {
     let mut out = String::new();
-    if !language.is_empty() {
-        let _ = write!(out, r"\pard\sa20{{\fs16\cf{MUTED} {}}}\par ", escape(language));
+    let lang = if language.is_empty() { "code" } else { language };
+    let width = WIDTH.with(|w| w.get());
+    match copy {
+        Some(copy) if width > 0 => {
+            let _ = write!(out, r"\pard\tqr\tx{width}\sa20{{\fs22\cf{SECONDARY} {}}}\tab{{\fs22 {copy}}}\par ", escape(lang));
+        }
+        Some(copy) => {
+            let _ = write!(out, r"\pard\sa20{{\fs22\cf{SECONDARY} {}}}  {{\fs22 {copy}}}\par ", escape(lang));
+        }
+        None => {
+            let _ = write!(out, r"\pard\sa20{{\fs22\cf{SECONDARY} {}}}\par ", escape(lang));
+        }
     }
-    let _ = write!(out, r"\pard\li120\sa100{{\f1\fs18\highlight{CODE_BG} {}}}\par ", escape(text));
+    let _ = write!(out, r"\pard\li120\sa100{{\f1\fs24\highlight{CODE_BG} {}}}\par ", escape(text));
     out
 }
 
@@ -373,8 +392,8 @@ pub fn transcript(entries: &[Entry], view: &View) -> String {
                     for c in &run {
                         let cmd = if c.command.is_empty() { &c.input } else { &c.command };
                         let output = if c.output.is_empty() { "No output".to_string() } else { cap(&c.output, 12) };
-                        let _ = write!(out, r"\pard\li240\sa20{{\f1\fs18 $ {}}}\par ", escape(cmd));
-                        let _ = write!(out, r"\pard\li240\sa80{{\f1\fs16\cf{SECONDARY} {}}}\par ", escape(&output));
+                        let _ = write!(out, r"\pard\li240\sa20{{\f1\fs24 $ {}}}\par ", escape(cmd));
+                        let _ = write!(out, r"\pard\li240\sa80{{\f1\fs22\cf{SECONDARY} {}}}\par ", escape(&output));
                     }
                 }
                 i += run.len();
@@ -387,7 +406,7 @@ pub fn transcript(entries: &[Entry], view: &View) -> String {
     if let Some((label, files)) = edit_summary(entries) {
         let _ = write!(out, r"\pard\sb120\sa20{{\b {}}}\par ", escape(&label));
         for (file, added, removed) in files {
-            let _ = write!(out, r"\pard\li240\sa20{{\fs18 {}  {{\cf{ADDED} +{added}}} {{\cf{REMOVED} \u8722?{removed}}}}}\par ", escape(&file));
+            let _ = write!(out, r"\pard\li240\sa20{{\fs24 {}  {{\cf{ADDED} +{added}}} {{\cf{REMOVED} \u8722?{removed}}}}}\par ", escape(&file));
         }
     }
     out.push('}');
@@ -399,12 +418,12 @@ fn entry(out: &mut String, e: &Entry, view: &View) {
     let arrow = if opened { "\u{25BE}" } else { "\u{25B8}" };
     match e.kind.as_str() {
         "user" => {
-            let _ = write!(out, r"\pard\qr\sa20{{\highlight{USER_BG} {}}}\par ", escape(&e.text));
+            let _ = write!(out, r"\pard\qr\li1120\sa20{{\highlight{USER_BG} {}}}\par ", escape(&e.text));
             if e.images > 0 {
-                let _ = write!(out, r"\pard\qr\sa20{{\fs16\cf{SECONDARY} {} image{}}}\par ", e.images, if e.images == 1 { "" } else { "s" });
+                let _ = write!(out, r"\pard\qr\sa20{{\fs22\cf{SECONDARY} {} image{}}}\par ", e.images, if e.images == 1 { "" } else { "s" });
             }
             if !e.caption.is_empty() {
-                let _ = write!(out, r"\pard\qr\sa20{{\fs16\cf{MUTED} {}}}\par ", escape(&e.caption));
+                let _ = write!(out, r"\pard\qr\sa20{{\fs22\cf{MUTED} {}}}\par ", escape(&e.caption));
             }
             out.push_str(r"\pard\sa80\par ");
         }
@@ -419,11 +438,11 @@ fn entry(out: &mut String, e: &Entry, view: &View) {
             if opened {
                 for (label, body) in [("Agent", &t.agent), ("Task", &t.prompt)] {
                     if !body.is_empty() {
-                        let _ = write!(out, r"\pard\li240\sa20{{\fs16\cf{MUTED} {label}}}\par\pard\li240\sa60 {}\par ", escape(&cap(body, 12)));
+                        let _ = write!(out, r"\pard\li240\sa20{{\fs22\cf{MUTED} {label}}}\par\pard\li240\sa60 {}\par ", escape(&cap(body, 12)));
                     }
                 }
                 let result = if !t.result.is_empty() { cap(&t.result, 20) } else if matches!(t.state.as_str(), "running" | "launched") { "No result yet".into() } else { "No result reported".into() };
-                let _ = write!(out, r"\pard\li240\sa20{{\fs16\cf{MUTED} Result}}\par\pard\li240\sa80 {}\par ", escape(&result));
+                let _ = write!(out, r"\pard\li240\sa20{{\fs22\cf{MUTED} Result}}\par\pard\li240\sa80 {}\par ", escape(&result));
             }
             out.push_str(r"\pard\sa60\par ");
         }
@@ -442,18 +461,19 @@ fn entry(out: &mut String, e: &Entry, view: &View) {
                     let _ = write!(out, r"\pard\li240\sa60{{\cf{MUTED} No details yet}}\par ");
                 } else {
                     let input = if e.command.is_empty() { &e.input } else { &e.command };
-                    let _ = write!(out, r"\pard\li240\sa20{{\fs16\cf{MUTED} Input}}\par\pard\li240\sa60{{\f1\fs18 {}}}\par ", escape(&cap(input, 30)));
+                    let _ = write!(out, r"\pard\li240\sa20{{\fs22\cf{MUTED} Input}}\par\pard\li240\sa60{{\f1\fs24 {}}}\par ", escape(&cap(input, 30)));
                     if !e.output.is_empty() {
-                        let _ = write!(out, r"\pard\li240\sa20{{\fs16\cf{MUTED} Output}}\par\pard\li240\sa80{{\f1\fs18 {}}}\par ", escape(&cap(&e.output, 30)));
+                        let _ = write!(out, r"\pard\li240\sa20{{\fs22\cf{MUTED} Output}}\par\pard\li240\sa80{{\f1\fs24 {}}}\par ", escape(&cap(&e.output, 30)));
                     }
                 }
             }
         }
         "error" => {
-            let _ = write!(out, r"\pard\sa80{{\cf{REMOVED} \u9888? {}}}\par ", escape(&e.text));
+            // Neutral, as on macOS: a triangle and the text in secondary, a size under the prose.
+            let _ = write!(out, r"\pard\sa80{{\fs24\cf{SECONDARY} \u9888? {}}}\par ", escape(&e.text));
         }
         "notice" => {
-            let _ = write!(out, r"\pard\qc\sa80{{\fs18\cf{MUTED} {}}}\par ", escape(&e.text));
+            let _ = write!(out, r"\pard\qc\sa80{{\fs24\cf{MUTED} {}}}\par ", escape(&e.text));
         }
         _ => {
             let _ = write!(out, r"\pard\sa80 {}\par ", escape(&e.text));

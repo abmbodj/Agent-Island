@@ -120,8 +120,9 @@ fn header(app: &App, f: &mut Frame, session: &Session, item: &Attention, index: 
         f.button(RECT { left: right_edge - icon * 2 - lw, top, right: right_edge - icon - lw, bottom: top + icon }, Look::Icon('\u{E76B}'), Act::Card(-1), "Previous request");
         right_edge -= icon * 2 + lw + f.px(6.0);
     }
-    let (glyph, ink) = super::list::mark(&session.agent);
-    f.text(RECT { left, top, right: left + f.px(16.0), bottom: top + h }, glyph, Font::Small, ink, DT_VCENTER | DT_SINGLELINE);
+    // As macOS's `AgentBadge`: the agent's mark with the needs-you glyph on its corner.
+    let m = f.px(13.0);
+    f.mark(RECT { left, top: top + (h - m) / 2, right: left + m, bottom: top + (h - m) / 2 + m }, &session.agent, Some(crate::model::State::NeedsInput));
     let mut line = format!("{title}  \u{b7}  {project}");
     if let Some(sub) = &item.subagent {
         line.push_str(&format!("  \u{b7}  {sub} subagent"));
