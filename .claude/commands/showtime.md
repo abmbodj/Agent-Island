@@ -18,6 +18,6 @@ Acts:
 3. **Plan**: use EnterPlanMode, then ExitPlanMode with a plan of at most five bullets. `WATCH: the plan in the island. Accept it here in the terminal and keep manual approval of edits.`
 4. **New file**: Write `demo-stage/index.html`, a dark page under 60 lines with the pitch and a countdown of the chosen length. `WATCH: the approval card with its diff. Allow.`
 5. **Edit**: Edit one line to turn the countdown amber in the last minute. `WATCH: the +/- line counts. Allow.`
-6. **Allow for session**: Write `demo-stage/check.py`, which prints `ok` if `index.html` exists next to it. Run `python3 demo-stage/check.py`, then run the identical command again. `WATCH: choose Allow for session on the first run. The second asks nothing.`
-7. **Deny**: Write `demo-stage/notes.txt` containing `draft`, then run `rm demo-stage/notes.txt`. `WATCH: press Deny.` When denied, leave the file and carry on without retrying.
+6. **Allow for session**: Write `demo-stage/check.py`, which prints `ok` if `index.html` exists next to it. Run `python3 demo-stage/check.py`, then run the identical command again. `WATCH: Allow the new file. On the command card, choose Allow for session. The second run asks nothing.`
+7. **Deny**: Write `demo-stage/notes.txt` containing `draft`, then run `rm demo-stage/notes.txt`. `WATCH: Allow the new file, then press Deny on the rm command.` When denied, leave the file and carry on without retrying.
 8. **Finish**: run `open demo-stage/index.html`. `WATCH: allow, then the dot turns green.` End with one sentence.
