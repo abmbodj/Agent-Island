@@ -8,3 +8,4 @@ DerivedData/
 /vscode-ext/*.vsix
 /windows/**/bin/
 /windows/**/obj/
+/demo-stage/
