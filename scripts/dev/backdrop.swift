@@ -1,4 +1,5 @@
 // A clean full-screen stage for the demo: a blurred picture on every display, with the island above it.
+// No controls are drawn, for the audience's sake. Space or → continues, N shows notes, ⌘Q quits.
 // Runs stage.py underneath and turns key presses into its Enter. Usage: backdrop <picture> <stage.py>
 import AppKit
 import CoreImage
@@ -18,7 +19,6 @@ let blurred: CGImage = {
 final class Stage: NSWindow {
     let title_ = NSTextField(labelWithString: "Agent Island")
     let notes = NSTextField(wrappingLabelWithString: "")
-    let hint = NSTextField(labelWithString: "")
 
     init(_ screen: NSScreen) {
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -32,15 +32,14 @@ final class Stage: NSWindow {
 
         title_.font = .systemFont(ofSize: 34, weight: .semibold)
         notes.font = .systemFont(ofSize: 17)
-        hint.font = .systemFont(ofSize: 13)
         notes.isHidden = true
-        let stack = NSStackView(views: [title_, notes, hint])
+        let stack = NSStackView(views: [title_, notes])
         stack.orientation = .vertical
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for label in [title_, notes, hint] {
+        for label in [title_, notes] {
             label.alignment = .center
-            label.textColor = NSColor.white.withAlphaComponent(label === hint ? 0.5 : 0.92)
+            label.textColor = NSColor.white.withAlphaComponent(0.92)
         }
         view.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -116,7 +115,6 @@ final class Demo: NSObject, NSApplicationDelegate {
             stages.forEach {
                 $0.title_.stringValue = heading
                 $0.notes.stringValue = line.hasPrefix("Close:") ? line : ""
-                $0.hint.stringValue = ""
             }
         } else if line.hasPrefix("Say:") || line.hasPrefix("Do:") {
             stages.forEach { $0.notes.stringValue += ($0.notes.stringValue.isEmpty ? "" : "\n") + line }
@@ -125,8 +123,6 @@ final class Demo: NSObject, NSApplicationDelegate {
             stages.forEach { $0.notes.stringValue += ($0.notes.stringValue.isEmpty ? "" : "\n") + line }
         } else if line.contains("Enter") {
             ready = true
-            let waiting = line.contains("skips") ? "Waiting for your click in the island" : "Space to continue"
-            stages.forEach { $0.hint.stringValue = "\(waiting)   ·   N notes   ·   ⌘Q quit" }
         } else if line.hasPrefix("→") {
             ready = false
         }
