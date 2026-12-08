@@ -70,7 +70,7 @@ Find out which shell the CLIs run hooks through. This is the biggest unknown on 
 
 | ID | Who | Do | Expect |
 |----|-----|----|--------|
-| A1 | Person | Ask Claude to run a command that needs approval, such as `git status` in a fresh profile. | A sound plays, the tray dot turns amber, and the panel opens by itself without taking focus from the terminal. The card shows **Deny**, **Answer in Claude Code** (only if releasable), **Allow** and **Allow for session**. |
+| A1 | Person | Ask Claude to run a command that needs approval, such as `git status` in a fresh profile. | A sound plays, the tray dot turns amber, and the panel opens by itself without taking focus from the terminal. The card shows **Deny**, **Answer in Claude** (only if releasable), **Allow** and **Allow for session**. |
 | A2 | Person | Click **Allow**. | It shows **Undo (2s)** and counts down, then Claude goes on. |
 | A3 | Person | Trigger another approval, click **Deny**, then **Undo** within 2 s. | The card comes back, and Claude is still waiting. |
 | A4 | Person | **Allow for session**, then trigger the same tool again. | No second card. |
@@ -87,7 +87,7 @@ Find out which shell the CLIs run hooks through. This is the biggest unknown on 
 
 | ID | Who | Do | Expect |
 |----|-----|----|--------|
-| L1 | Person | Click the tray icon, press **Ctrl+Alt+I**, and run `agent-island.exe` a second time. | Each one opens the same panel, against the taskbar and centred on the icon. There's never a second icon. |
+| L1 | Person | Click the tray icon, run `agent-island.exe` a second time, and press **Ctrl+Alt+I** twice. | The tray click and second launch open the same panel, against the taskbar and centred on the icon. The hotkey toggles it. There's never a second icon. |
 | L2 | Person | Click outside the panel, then open it and press **Esc**. | It closes both times. |
 | L3 | Person | Start 4 or more sessions. | Sections, pills and elapsed times look right. The list pages instead of scrolling. |
 | L4 | Person | Press **Ctrl+F** and type part of a session's title. **Enter** opens the top result. | It filters the sessions. |
@@ -116,7 +116,7 @@ Find out which shell the CLIs run hooks through. This is the biggest unknown on 
 | C11 | Person | Click **Stop** during a turn. | The turn stops, and no console window flashes. |
 | C12 | Agent | During C11, run `Get-Process claude, node -ErrorAction SilentlyContinue`. | No processes are left from that chat's tree. |
 | C13 | Person | In a chat, trigger a permission request, then a single question, then a multi-question. | The inline cards work, and **Skip** declines. |
-| C14 | Person | In a Claude chat, get a plan and use **Revise** (with feedback in the box), then **Implement**. Try **Reject** on another plan. | Each decision is sent. |
+| C14 | Person | In a Claude chat, get a plan and use **Revise with message** (with feedback in the box; with an empty box it asks for some), then **Implement**. Try **Reject** on another plan. | Each decision is sent. |
 | C15 | Person | Sign Claude out in its CLI (skip this if you don't want to sign in again), then send a chat message. | The **Sign in** banner. Clicking it runs login and resends the message. |
 | C16 | Person | Kill the chat's process from Task Manager in the middle of a turn. | The "stopped unexpectedly" banner, and **Try again** resends. |
 | C17 | Person | Click **Delete** on an island chat. | It changes to **Delete for good**. A second click deletes; anything else cancels. |
@@ -140,8 +140,8 @@ Find out which shell the CLIs run hooks through. This is the biggest unknown on 
 | P1 | Person | Click the eye (or press **Ctrl+U**). | Claude and Codex limits, resets and credits. Hiding the meters persists (`usageShown`). |
 | P2 | Agent | With the meters hidden, or the panel closed, run `Get-CimInstance Win32_Process -Filter "Name like 'codex%'" \| Select ProcessId, CommandLine` every 30 s for 2 minutes. | No `codex app-server` starts. With the meters shown and the panel open, one starts about once a minute and exits within seconds. |
 | P3 | Person | In the scratch repository (with a GitHub remote and `gh auth status` OK), have a session commit on a branch, then right-click its row. | **Open pull request into main**, plus one item for each other base. |
-| P4 | Person | Choose it, then try **cancel** while it's being written on a second branch. | The PR opens in the browser and the item becomes **View pull request**. The cancel stops the second one. |
-| P5 | Person | Make one fail (for example with no remote). | The reason is shown, and **Retry** goes into the same base. |
+| P4 | Person | Choose it, then choose **Cancel pull request** while one is being written on a second branch. | The PR opens in the browser and the item becomes **View pull request**. The cancel stops the second one. |
+| P5 | Person | Make one fail (for example with no remote). | The reason is shown, and **Retry pull request into <base>** goes into the same base. |
 
 ## Y. System integration
 
@@ -152,7 +152,7 @@ Find out which shell the CLIs run hooks through. This is the biggest unknown on 
 | Y3 | Agent | Start another app that registers Ctrl+Alt+I first, if one is handy, then start the island. | The tray icon still opens the panel. |
 | Y4 | Person | With Narrator on, Tab through the panel. | A visible focus ring. Narrator reads each button by name and announces each state in words. |
 | Y5 | Person | Tray › **Remove Integrations…** and confirm. | Agent Island's entries leave the files, and your own settings stay. Agent: diff each file against the E7 backup, and they should match apart from formatting the app didn't touch. |
-| Y6 | Person | Tray › **Set Up Agent Island…** | The hooks are added again. |
+| Y6 | Person | Tray › **Set Up Agent Island…**, then press **Set Up**. | The setup screen lists the changes again, and Set Up adds the hooks back. |
 | Y7 | Agent | `agent-island --quit` | The icon goes away, the socket is removed, and chat processes stop. |
 
 ## W. Weight (Agent)
