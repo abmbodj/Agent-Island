@@ -1,6 +1,6 @@
 # Testing Agent Island on Windows
 
-Agent Island for Windows hasn't been run on a real PC yet. CI builds and tests it on `windows-latest`, but nobody has clicked through the app. This guide covers getting a build, running it, and what to check. Report anything that differs from the "Expect" lines.
+Agent Island for Windows hasn't been run on a real PC yet. CI builds and tests it on `windows-latest`, but nobody has clicked through the app. This guide covers getting a build, running it, and what to check. Report anything that differs from the "Expect" lines. For a full pass with a coding agent helping, use [`windows-agent-checklist.md`](windows-agent-checklist.md).
 
 ## 1. Get a build
 
