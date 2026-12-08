@@ -1,5 +1,6 @@
 // A clean full-screen stage for the demo: a blurred picture on every display, with the island above it.
-// No controls are drawn, for the audience's sake. Space or → continues, N shows notes, ⌘Q quits.
+// No controls are drawn, for the audience's sake. Space or → continues, N shows notes.
+// It ends on "Thank you" and stays there; only ⌘Q quits, which also clears the demo sessions.
 // Runs stage.py underneath and turns key presses into its Enter. Usage: backdrop <picture> <stage.py>
 import AppKit
 import CoreImage
@@ -61,6 +62,7 @@ final class Demo: NSObject, NSApplicationDelegate {
     let output = Pipe()
     var buffer = ""
     var ready = false // the script is waiting for Enter, so a stray press can't skip ahead
+    var ended = false // on the closing screen: only ⌘Q leaves
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         stages = NSScreen.screens.map(Stage.init)
@@ -88,12 +90,11 @@ final class Demo: NSObject, NSApplicationDelegate {
             guard !data.isEmpty else { return }
             DispatchQueue.main.async { self?.read(String(decoding: data, as: UTF8.self)) }
         }
-        script.terminationHandler = { _ in DispatchQueue.main.async { NSApp.terminate(nil) } }
         do { try script.run() } catch { NSApp.terminate(nil) }
     }
 
     func next() {
-        guard ready else { return }
+        guard ready, script.isRunning else { return }
         ready = false
         keys.fileHandleForWriting.write(Data("\n".utf8))
     }
@@ -111,7 +112,8 @@ final class Demo: NSObject, NSApplicationDelegate {
     func show(_ line: String) {
         if line.range(of: "^[0-9]\\. |^Close:", options: .regularExpression) != nil {
             ready = false
-            let heading = line.hasPrefix("Close:") ? "Agent Island" : String(line.dropFirst(3))
+            ended = line.hasPrefix("Close:")
+            let heading = ended ? "Thank you" : String(line.dropFirst(3))
             stages.forEach {
                 $0.title_.stringValue = heading
                 $0.notes.stringValue = line.hasPrefix("Close:") ? line : ""
@@ -121,7 +123,7 @@ final class Demo: NSObject, NSApplicationDelegate {
         } else if line.hasPrefix("These REAL") || line.hasPrefix("- ") {
             // Names of your own sessions: only in the hidden notes.
             stages.forEach { $0.notes.stringValue += ($0.notes.stringValue.isEmpty ? "" : "\n") + line }
-        } else if line.contains("Enter") {
+        } else if line.contains("Enter") && !ended {
             ready = true
         } else if line.hasPrefix("→") {
             ready = false
