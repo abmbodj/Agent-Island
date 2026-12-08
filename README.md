@@ -86,8 +86,8 @@ Debug aids: `~/Library/Application Support/AgentIsland/bin/island-hook status` p
 
 One release carries both platforms. One-time on the Mac: `xcrun notarytool store-credentials AgentIsland` (Apple ID, team `ZC5949HH2P`, app-specific password).
 
-1. On Windows, `.\scripts\release-windows.ps1 1.0.0` builds the Windows app, zips it and uploads it to a **draft** `v1.0.0` release (`-DryRun` only builds the zip).
-2. On the Mac, `scripts/release.sh 1.0.0` builds, signs and notarizes the DMG, writes the appcast, adds them to that draft and publishes it as the latest release (`--dry-run` stops before publishing).
+1. On Windows, from a clean checkout of `main`, `.\scripts\release-windows.ps1 1.0.1` builds the Windows app, zips it and uploads it to a **draft** `v1.0.1` release pinned to that commit (`-DryRun` only builds the zip).
+2. On the Mac, from a fresh clone at that same commit, `scripts/release.sh 1.0.1` builds, signs and notarizes the DMG, writes the appcast, adds them to that draft and publishes it as the latest release (`--dry-run` stops before publishing). Both scripts refuse a tree with local changes or a commit that isn't on `main`.
 
 The Mac step publishes, so the release never goes out without the DMG and appcast the Mac updater reads. `AgentIsland.dmg` and `AgentIsland-windows.zip` are also published without a version in their names, so the download links above always point at the latest release.
 

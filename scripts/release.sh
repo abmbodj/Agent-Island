@@ -9,6 +9,16 @@ V="${1:?version}"; shift; DRY=""; UNSIGNED=""
 for a in "$@"; do case "$a" in --dry-run) DRY=1 ;; --unsigned) UNSIGNED=1 ;; *) echo "unknown flag $a" >&2; exit 2 ;; esac; done
 REPO=abmbodj/AgentIsland
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# A release is built from a clean commit that's on GitHub, never from local edits.
+if [ -z "$DRY" ]; then
+  if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] || [ -n "$(git -C "$ROOT" ls-files --others --exclude-standard -- macos core)" ]; then
+    echo "The working tree has changes: release from a fresh clone of main." >&2; exit 1
+  fi
+  git -C "$ROOT" fetch -q origin
+  if ! git -C "$ROOT" merge-base --is-ancestor HEAD origin/main; then
+    echo "HEAD isn't on origin/main: release from a fresh clone of main." >&2; exit 1
+  fi
+fi
 OUT="$ROOT/build/release/$V"; rm -rf "$OUT"; mkdir -p "$OUT"
 SPARKLE="$ROOT/build/tools/sparkle/bin"
 if [ ! -x "$SPARKLE/sign_update" ]; then

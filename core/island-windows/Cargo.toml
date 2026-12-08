@@ -1,6 +1,6 @@
 [package]
 name = "island-windows"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Agent Island's native Windows shell: the island at the top of the screen, its panel and conversations over the shared core."
 
